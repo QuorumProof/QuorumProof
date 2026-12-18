@@ -11,6 +11,7 @@ import {
 } from '../lib/contracts/quorumProof';
 import type { Credential, IssuerQuota, IssuerQuotaUsage } from '../lib/contracts/quorumProof';
 import { credTypeLabel, formatTimestamp, formatAddress } from '../lib/credentialUtils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 interface ManagedCredential {
   credential: Credential;
@@ -508,7 +509,7 @@ export default function IssuerManagement() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

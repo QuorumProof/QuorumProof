@@ -3,6 +3,7 @@ import { useWallet } from '../context/WalletContextValue';
 import { Navbar } from '../components/Navbar';
 import { createSignedGdprRequest } from '../lib/gdprSigning';
 import { apiClient, ApiError } from '../lib/apiClient';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 type RequestStatus = 'pending_consent' | 'anonymized' | 'rejected';
 
@@ -430,7 +431,7 @@ export default function GdprRequest() {
           </a>{' '}
           &middot;{' '}
           <a
-            href="https://github.com/Phantomcall/QuorumProof"
+            href={QUORUMPROOF_REPO_URL}
             target="_blank"
             rel="noopener"
           >
