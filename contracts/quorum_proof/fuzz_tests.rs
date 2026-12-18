@@ -18,6 +18,15 @@ mod contract {
     }
 
     #[contracttype]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum CredentialStatus {
+        Valid = 0,
+        Suspended = 1,
+        Revoked = 2,
+    }
+
+    #[contracttype]
     #[derive(Clone)]
     pub struct Credential {
         pub id: u64,
@@ -26,7 +35,10 @@ mod contract {
         pub credential_type: u32,
         pub metadata_hash: Bytes,
         pub revoked: bool,
+        pub suspended: bool,
+        pub status: CredentialStatus,
         pub expires_at: Option<u64>,
+        pub version: u32,
     }
 
     #[contracttype]
@@ -62,7 +74,7 @@ mod contract {
                 .unwrap_or(Ok(0))
                 .unwrap_or(0);
 
-            let id = count + 1;
+            let id = count.checked_add(1).ok_or(ContractError::InvalidInput)?;
 
             // Create credential
             let credential = Credential {
@@ -139,7 +151,10 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(cred.credential_type, credential_type);
             assert_eq!(cred.metadata_hash, metadata_hash);
             assert!(!cred.revoked);
+            assert!(!cred.suspended);
+            assert_eq!(cred.status, contract::CredentialStatus::Valid);
             assert_eq!(cred.expires_at, expires_at);
+            assert_eq!(cred.version, 1);
         }
     }
 });

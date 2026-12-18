@@ -22,6 +22,11 @@ pub enum BbsError {
     RevocationCheckFailed,
     CurveArithmeticError,
     ProofCompositionError,
+    InvalidInputLength,
+    ArithmeticOverflow,
+    InvalidEncoding,
+    OutOfBounds,
+    UnexpectedEndOfInput,
 }
 
 impl fmt::Display for BbsError {
@@ -46,6 +51,11 @@ impl fmt::Display for BbsError {
             BbsError::RevocationCheckFailed => write!(f, "Revocation check failed"),
             BbsError::CurveArithmeticError => write!(f, "Curve arithmetic error"),
             BbsError::ProofCompositionError => write!(f, "Proof composition error"),
+            BbsError::InvalidInputLength => write!(f, "Invalid input length"),
+            BbsError::ArithmeticOverflow => write!(f, "Arithmetic overflow"),
+            BbsError::InvalidEncoding => write!(f, "Invalid encoding"),
+            BbsError::OutOfBounds => write!(f, "Index out of bounds"),
+            BbsError::UnexpectedEndOfInput => write!(f, "Unexpected end of input"),
         }
     }
 }

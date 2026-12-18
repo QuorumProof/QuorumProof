@@ -87,10 +87,14 @@ impl VerifyingKey {
         if message_count > crate::MAX_MESSAGES_PER_CREDENTIAL {
             return Err(BbsError::InvalidMessageCount);
         }
+        if public_key.is_identity() {
+            return Err(BbsError::InvalidScalar);
+        }
         let q1 = G1::hash_to_curve(context_id, DST_BLINDING_Q1);
-        let mut message_generators = Vec::with_capacity(message_count as usize);
+        let capacity = usize::try_from(message_count).map_err(|_| BbsError::InvalidMessageCount)?;
+        let mut message_generators = Vec::with_capacity(capacity);
         for i in 0..message_count {
-            let mut msg = Vec::with_capacity(context_id.len() + 4);
+            let mut msg = Vec::with_capacity(context_id.len().saturating_add(4));
             msg.extend_from_slice(context_id);
             msg.extend_from_slice(&i.to_le_bytes());
             message_generators.push(G1::hash_to_curve(&msg, DST_MESSAGE_GEN));
@@ -118,10 +122,24 @@ impl VerifyingKey {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> BbsResult<Self> {
-        if bytes.len() < 96 + 48 {
+        const HEADER_LEN: usize = 96 + 48;
+        const G1_LEN: usize = 48;
+        if bytes.len() < HEADER_LEN {
             return Err(BbsError::DeserializationError);
         }
-        let mut offset = 0;
+        // The remaining bytes must be an exact multiple of a G1 point so a
+        // truncated trailing generator is rejected rather than silently
+        // dropped.
+        let remainder = bytes.len() - HEADER_LEN;
+        if remainder % G1_LEN != 0 {
+            return Err(BbsError::DeserializationError);
+        }
+        let generator_count = remainder / G1_LEN;
+        if generator_count > crate::MAX_MESSAGES_PER_CREDENTIAL as usize {
+            return Err(BbsError::InvalidMessageCount);
+        }
+
+        let mut offset = 0usize;
 
         let mut w_bytes = [0u8; 96];
         w_bytes.copy_from_slice(&bytes[offset..offset + 96]);
@@ -133,12 +151,18 @@ impl VerifyingKey {
         let q1 = G1::from_bytes(&q1_bytes)?;
         offset += 48;
 
-        let mut message_generators = Vec::new();
-        while offset + 48 <= bytes.len() {
+        let mut message_generators = Vec::with_capacity(generator_count);
+        for _ in 0..generator_count {
+            let end = offset
+                .checked_add(G1_LEN)
+                .ok_or(BbsError::DeserializationError)?;
+            if end > bytes.len() {
+                return Err(BbsError::DeserializationError);
+            }
             let mut g_bytes = [0u8; 48];
-            g_bytes.copy_from_slice(&bytes[offset..offset + 48]);
+            g_bytes.copy_from_slice(&bytes[offset..end]);
             message_generators.push(G1::from_bytes(&g_bytes)?);
-            offset += 48;
+            offset = end;
         }
 
         Ok(VerifyingKey {
@@ -179,6 +203,12 @@ impl Signature {
         s_bytes.copy_from_slice(&bytes[80..112]);
         let s = Fr::from_bytes(&s_bytes)?;
 
+        // A signature with the identity point is structurally invalid and
+        // must never be accepted, regardless of how it was constructed.
+        if a.is_identity() {
+            return Err(BbsError::DeserializationError);
+        }
+
         Ok(Signature { a, e, s })
     }
 }
@@ -186,6 +216,9 @@ impl Signature {
 /// B = P1 + Q1*s + sum(H_i * m_i). The message commitment that gets signed.
 pub(crate) fn compute_b(vk: &VerifyingKey, messages: &[Fr], s: &Fr) -> BbsResult<G1> {
     if messages.len() != vk.message_generators.len() {
+        return Err(BbsError::InvalidMessageCount);
+    }
+    if messages.len() > crate::MAX_MESSAGES_PER_CREDENTIAL as usize {
         return Err(BbsError::InvalidMessageCount);
     }
     let msg_term = if messages.is_empty() {
@@ -212,6 +245,12 @@ impl BbsSignature {
         e: &Fr,
         s: &Fr,
     ) -> BbsResult<Signature> {
+        if messages.len() != verifying_key.message_generators.len() {
+            return Err(BbsError::InvalidMessageCount);
+        }
+        if signing_key.sk.is_zero() {
+            return Err(BbsError::InvalidScalar);
+        }
         let b = compute_b(verifying_key, messages, s)?;
         let denom = e.add(&signing_key.sk);
         // denom == 0 iff e == -sk, i.e. astronomically unlikely for random e
@@ -219,6 +258,9 @@ impl BbsSignature {
         // ordinary invalid-input case the caller can retry.
         let inv = denom.invert()?;
         let a = b.mul(&inv);
+        if a.is_identity() {
+            return Err(BbsError::InvalidScalar);
+        }
         Ok(Signature {
             a,
             e: *e,
@@ -261,12 +303,18 @@ impl BbsSignature {
         if messages.len() != verifying_key.message_generators.len() {
             return Err(BbsError::InvalidMessageCount);
         }
-        if signature.a.is_identity() {
+        if verifying_key.message_generators.len() > crate::MAX_MESSAGES_PER_CREDENTIAL as usize {
+            return Err(BbsError::InvalidMessageCount);
+        }
+        if signature.a.is_identity() || verifying_key.w.is_identity() {
             return Ok(false);
         }
 
         let b = compute_b(verifying_key, messages, &signature.s)?;
         let w_plus_e_bp2 = verifying_key.w.add(&G2::generator().mul(&signature.e));
+        if w_plus_e_bp2.is_identity() {
+            return Ok(false);
+        }
 
         let lhs = crate::primitives::pairing(&signature.a, &w_plus_e_bp2);
         let rhs = crate::primitives::pairing(&b, &G2::generator());
