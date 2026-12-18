@@ -64,11 +64,7 @@ fuzz_target!(|input: VerificationFuzzInput| {
     for _ in 0..slice_count {
         let creator = Address::generate(&env);
         let attestor_count = (threshold as usize).clamp(1, 5);
-        let mut attestors = SorobanVec::new(&env);
         // All attestors get weight 1; threshold ≤ attestor_count so quorum is reachable
-        let mut weights = SorobanVec::new(&env);
-
-        // Build attestor list and a matching weights vector (each weight = 1).
         let mut attestors = SorobanVec::new(&env);
         let mut weights = SorobanVec::new(&env);
         for _ in 0..attestor_count {
@@ -76,11 +72,7 @@ fuzz_target!(|input: VerificationFuzzInput| {
             weights.push_back(1u32);
         }
 
-        let creator = Address::generate(&env);
-
-        // Fix #1882: create_slice signature is
-        //   create_slice(env, creator, attestors, weights, threshold)
-        // The previous call was missing `creator` and `weights`.
+        // create_slice(creator, attestors, weights, threshold)
         let slice_id = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.create_slice(&creator, &attestors, &weights, &threshold)
         })) {
@@ -90,33 +82,34 @@ fuzz_target!(|input: VerificationFuzzInput| {
 
         // Test attestation for each credential
         for &credential_id in credential_ids.iter() {
-            if let Ok(Some(attestor)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let attestor = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 attestors.get(0)
             })) {
-                // Fix #1882: attest signature is
-                //   attest(env, attestor, credential_id, slice_id,
-                //          attestation_value: bool, expires_at: Option<u64>)
-                // The previous call was missing attestation_value and expires_at.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    client.attest(&attestor, &credential_id, &slice_id, &true, &None)
-                }));
+                Ok(Some(a)) => a,
+                _ => continue,
+            };
 
-                // is_attested(credential_id, slice_id)
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    client.is_attested(&credential_id, &slice_id)
-                }));
+            // attest(attestor, credential_id, slice_id, attestation_value, expires_at)
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.attest(
+                    &attestor,
+                    &credential_id,
+                    &slice_id,
+                    &input.attestation_value,
+                    &None,
+                )
+            }));
 
-                // Fix #1882: get_attestors signature is
-                //   get_attestors(env, credential_id)
-                // The previous call incorrectly passed slice_id as a second argument.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    client.get_attestors(&credential_id)
-                }));
-            }
+            // is_attested(credential_id, slice_id)
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.is_attested(&credential_id, &slice_id)
+            }));
+
+            // get_attestors(credential_id)
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.get_attestors(&credential_id)
+            }));
         }
-
-        // suppress unused variable warning
-        let _ = slice_idx;
     }
 });
 

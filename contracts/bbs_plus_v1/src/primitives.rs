@@ -34,11 +34,9 @@ impl Fr {
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
-        let scalar = Scalar::from_bytes(bytes);
-        if scalar.is_some().into() {
-            Ok(Fr(scalar.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Scalar::from_bytes(bytes).into_option() {
+            Some(scalar) => Ok(Fr(scalar)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -74,11 +72,9 @@ impl Fr {
     }
 
     pub fn invert(&self) -> BbsResult<Fr> {
-        let inv = self.0.invert();
-        if inv.is_some().into() {
-            Ok(Fr(inv.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match self.0.invert().into_option() {
+            Some(inv) => Ok(Fr(inv)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -133,6 +129,16 @@ impl G1 {
     /// and would let a holder of the discrete logs forge cross-generator
     /// relations. BBS+ soundness depends on this.
     pub fn hash_to_curve(msg: &[u8], dst: &[u8]) -> G1 {
+        // RFC 9380 bounds the DST to at most 255 bytes; an empty DST is also
+        // invalid. Clamp/fallback so fuzzed inputs can never trip an internal
+        // assertion in the hash-to-curve implementation.
+        const MAX_DST_LEN: usize = 255;
+        const FALLBACK_DST: &[u8] = b"QUORUMPROOF-BBS-FALLBACK_XMD:SHA-256_SSWU_RO_";
+        let dst = if dst.is_empty() || dst.len() > MAX_DST_LEN {
+            FALLBACK_DST
+        } else {
+            dst
+        };
         let p = <G1Projective as HashToCurve<ExpandMsgXmd<sha2_hash_to_curve::Sha256>>>::hash_to_curve(
             msg, dst,
         );
@@ -140,11 +146,9 @@ impl G1 {
     }
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
-        let point = G1Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G1(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG1Point)
+        match G1Affine::from_compressed(bytes).into_option() {
+            Some(point) if !bool::from(point.is_identity()) => Ok(G1(point)),
+            _ => Err(BbsError::InvalidG1Point),
         }
     }
 
@@ -195,11 +199,9 @@ impl G2 {
     }
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
-        let point = G2Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G2(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG2Point)
+        match G2Affine::from_compressed(bytes).into_option() {
+            Some(point) if !bool::from(point.is_identity()) => Ok(G2(point)),
+            _ => Err(BbsError::InvalidG2Point),
         }
     }
 
@@ -270,6 +272,16 @@ pub fn linear_combination_g1(p: &G1, a: &Fr, q: &G1, b: &Fr) -> G1 {
     let p_proj = G1Projective::from(p.0) * a.0;
     let q_proj = G1Projective::from(q.0) * b.0;
     G1((p_proj + q_proj).into())
+}
+
+/// Checked linear combination: compute a * P + b * Q, returning an error if
+/// either scalar is zero (which would collapse the combination to a point
+/// with no guaranteed relation to the inputs).
+pub fn linear_combination_g1_checked(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResult<G1> {
+    if a.is_zero() || b.is_zero() {
+        return Err(BbsError::InvalidScalar);
+    }
+    Ok(linear_combination_g1(p, a, q, b))
 }
 
 /// Multi-scalar multiplication: sum_i(scalars[i] * generators[i]).
@@ -388,5 +400,23 @@ mod tests {
         let g1 = G1::generator();
         let a = Fr::one();
         assert!(msm_g1(&vec![g1], &vec![a, a]).is_err());
+    }
+
+    #[test]
+    fn test_from_bytes_rejects_identity_and_garbage() {
+        let identity_g1 = G1::identity().to_bytes();
+        assert!(G1::from_bytes(&identity_g1).is_err());
+        let identity_g2 = G2::identity().to_bytes();
+        assert!(G2::from_bytes(&identity_g2).is_err());
+        assert!(G1::from_bytes(&[0xFFu8; 48]).is_err());
+        assert!(G2::from_bytes(&[0xFFu8; 96]).is_err());
+    }
+
+    #[test]
+    fn test_hash_to_curve_handles_empty_and_long_dst() {
+        let empty = G1::hash_to_curve(b"msg", b"");
+        assert!(!empty.is_identity());
+        let long = G1::hash_to_curve(b"msg", &[b'x'; 1024]);
+        assert!(!long.is_identity());
     }
 }

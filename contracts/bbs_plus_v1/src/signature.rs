@@ -140,6 +140,12 @@ impl VerifyingKey {
             message_generators.push(G1::from_bytes(&g_bytes)?);
             offset += 48;
         }
+        if offset != bytes.len() {
+            return Err(BbsError::DeserializationError);
+        }
+        if message_generators.len() as u64 > crate::MAX_MESSAGES_PER_CREDENTIAL as u64 {
+            return Err(BbsError::InvalidMessageCount);
+        }
 
         Ok(VerifyingKey {
             w,
@@ -178,6 +184,10 @@ impl Signature {
         let mut s_bytes = [0u8; 32];
         s_bytes.copy_from_slice(&bytes[80..112]);
         let s = Fr::from_bytes(&s_bytes)?;
+
+        if a.is_identity() {
+            return Err(BbsError::InvalidSignature);
+        }
 
         Ok(Signature { a, e, s })
     }
@@ -258,6 +268,12 @@ impl BbsSignature {
         messages: &[Fr],
         signature: &Signature,
     ) -> BbsResult<bool> {
+        if messages.len() as u64 > crate::MAX_MESSAGES_PER_CREDENTIAL as u64
+            || verifying_key.message_generators.len() as u64
+                > crate::MAX_MESSAGES_PER_CREDENTIAL as u64
+        {
+            return Err(BbsError::InvalidMessageCount);
+        }
         if messages.len() != verifying_key.message_generators.len() {
             return Err(BbsError::InvalidMessageCount);
         }
