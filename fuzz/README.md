@@ -58,6 +58,36 @@ Crash inputs are written to `fuzz/artifacts/<target>/` automatically by
 libFuzzer.  Commit any non-trivial reproducer to `fuzz/corpus/<target>/` so
 it is exercised on all future runs.
 
+## Triaging nightly fuzz crashes
+
+When a nightly run files a `fuzz-crash` issue (e.g. #2099 `fuzz_batch_operations`,
+#2100 `fuzz_verification_functions`, #2101 `fuzz_bbs_plus_operations`,
+#2102 `fuzz_credential_issuance`), triage it as follows:
+
+1. **Download the crash artifact.** Open the Actions run linked in the issue and
+   download the `fuzz-crashes-<target>` artifact. Unzip it to obtain the
+   reproducing input file (libFuzzer names it `crash-<hash>`).
+2. **Reproduce locally.** Run the target against the saved input:
+   ```bash
+   cd fuzz
+   cargo +nightly fuzz run <target> <path/to/crash-input>
+   ```
+   Confirm the crash is deterministic before investigating further.
+3. **Fix the root cause.** If the failure is a contract-level rejection (an
+   `Err`/panic that is expected for malformed input), the fuzz target must wrap
+   the call in `catch_unwind` so the rejection is handled as a normal result and
+   is not reported as a crash. Genuine panics, aborts, or sanitiser violations
+   indicate a bug in the library and must be fixed there.
+4. **Commit the reproducer as a regression seed.** Copy the crash input into
+   `fuzz/corpus/<target>/` (with a descriptive name) and commit it so every
+   future run exercises the case.
+5. **Re-run and verify.** Re-run the target locally (and optionally with
+   `-runs=0` to replay the corpus) and run the relevant contract tests, e.g.
+   ```bash
+   cargo test -p quorum-proof
+   ```
+   Only close the issue once the target no longer crashes and the tests pass.
+
 ## Adding a new target
 
 1. Add a new file in `fuzz/fuzz_targets/`.

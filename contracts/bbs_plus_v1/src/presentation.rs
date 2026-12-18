@@ -123,31 +123,40 @@ impl PresentationProof {
 }
 
 fn read_g1(bytes: &[u8], offset: &mut usize) -> BbsResult<G1> {
-    if *offset + 48 > bytes.len() {
+    let end = offset
+        .checked_add(48)
+        .ok_or(BbsError::DeserializationError)?;
+    if end > bytes.len() {
         return Err(BbsError::DeserializationError);
     }
     let mut buf = [0u8; 48];
-    buf.copy_from_slice(&bytes[*offset..*offset + 48]);
-    *offset += 48;
+    buf.copy_from_slice(&bytes[*offset..end]);
+    *offset = end;
     G1::from_bytes(&buf)
 }
 
 fn read_fr(bytes: &[u8], offset: &mut usize) -> BbsResult<Fr> {
-    if *offset + 32 > bytes.len() {
+    let end = offset
+        .checked_add(32)
+        .ok_or(BbsError::DeserializationError)?;
+    if end > bytes.len() {
         return Err(BbsError::DeserializationError);
     }
     let mut buf = [0u8; 32];
-    buf.copy_from_slice(&bytes[*offset..*offset + 32]);
-    *offset += 32;
+    buf.copy_from_slice(&bytes[*offset..end]);
+    *offset = end;
     Fr::from_bytes(&buf)
 }
 
 fn read_indexed_map(bytes: &[u8], offset: &mut usize) -> BbsResult<BTreeMap<u32, Fr>> {
-    if *offset + 4 > bytes.len() {
+    let count_end = offset
+        .checked_add(4)
+        .ok_or(BbsError::DeserializationError)?;
+    if count_end > bytes.len() {
         return Err(BbsError::DeserializationError);
     }
     let mut count_bytes = [0u8; 4];
-    count_bytes.copy_from_slice(&bytes[*offset..*offset + 4]);
+    count_bytes.copy_from_slice(&bytes[*offset..count_end]);
     let raw_count = u32::from_le_bytes(count_bytes);
     // Reject any count that exceeds the per-credential message limit.  Without
     // this bound a fuzzer can supply a 4-byte count of 0xFFFF_FFFF and cause
@@ -158,7 +167,7 @@ fn read_indexed_map(bytes: &[u8], offset: &mut usize) -> BbsResult<BTreeMap<u32,
         return Err(BbsError::DeserializationError);
     }
     let count = raw_count as usize;
-    *offset += 4;
+    *offset = count_end;
 
     // Each map entry is 4 bytes (index) + 32 bytes (Fr scalar) = 36 bytes.
     // Guard against a crafted count larger than the remaining buffer could ever
@@ -177,7 +186,10 @@ fn read_indexed_map(bytes: &[u8], offset: &mut usize) -> BbsResult<BTreeMap<u32,
 
     let mut map = BTreeMap::new();
     for _ in 0..count {
-        if *offset + 4 > bytes.len() {
+        let entry_end = offset
+            .checked_add(BYTES_PER_ENTRY)
+            .ok_or(BbsError::DeserializationError)?;
+        if entry_end > bytes.len() {
             return Err(BbsError::DeserializationError);
         }
         let mut idx_bytes = [0u8; 4];
@@ -620,5 +632,40 @@ mod tests {
         let result =
             BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[5], b"nonce");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_from_bytes_rejects_truncated_and_oversized_inputs() {
+        // Empty and short inputs must return Err, never panic.
+        assert!(PresentationProof::from_bytes(&[]).is_err());
+        assert!(PresentationProof::from_bytes(&[0u8; 311]).is_err());
+
+        // Build a valid serialization, then truncate it at every prefix length.
+        let (sk, vk) = setup(2);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1), Fr::from_u64(2)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+        let proof =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce")
+                .unwrap();
+        let bytes = proof.to_bytes();
+        for len in 0..bytes.len() {
+            assert!(
+                PresentationProof::from_bytes(&bytes[..len]).is_err(),
+                "truncated input of length {len} must be rejected"
+            );
+        }
+
+        // Oversized hidden-message count (0xFFFF_FFFF) must be rejected quickly.
+        let mut oversized = bytes[..304].to_vec();
+        oversized.extend_from_slice(&u32::MAX.to_le_bytes());
+        oversized.extend_from_slice(&0u32.to_le_bytes());
+        assert!(PresentationProof::from_bytes(&oversized).is_err());
+
+        // Count within MAX_MESSAGES_PER_CREDENTIAL but exceeding remaining bytes.
+        let mut too_many = bytes[..304].to_vec();
+        too_many.extend_from_slice(&10u32.to_le_bytes());
+        too_many.extend_from_slice(&0u32.to_le_bytes());
+        assert!(PresentationProof::from_bytes(&too_many).is_err());
     }
 }
