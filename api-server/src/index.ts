@@ -34,6 +34,7 @@ import { createEventsRouter } from './routes/events.js';
 // #1309: Auto-generated OpenAPI docs (Swagger UI / ReDoc)
 import docsRouter from './routes/docs.js';
 import { createDashboardRouter } from './routes/dashboard.js';
+import { createDashboardSessionRouter } from './routes/dashboardSession.js';
 import { requireAuth } from './middleware/auth.js';
 import costsRouter from './routes/costs.js';
 import { getDefaultGasCostTracker } from './services/gasCostTracker.js';
@@ -251,6 +252,8 @@ app.use('/api/costs', costsRouter); // #1661 / #1996 gas cost reporting
 
 // #997 Credential Holder Dashboard API
 app.use('/api/me', requireAuth, createDashboardRouter(sorobanClient));
+// #2123: short-lived dashboard WebSocket tokens (replaces the build-time operator token)
+app.use('/api/dashboard', createDashboardSessionRouter());
 
 // #1650: Multi-region failover status (mounted before /health so it is not
 // shadowed by the generic health router).
