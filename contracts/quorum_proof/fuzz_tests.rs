@@ -15,6 +15,17 @@ mod contract {
     pub enum ContractError {
         CredentialNotFound = 1,
         InvalidInput = 2,
+        Overflow = 3,
+        DuplicateRequest = 4,
+        RateLimited = 5,
+    }
+
+    #[contracttype]
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum CredentialStatus {
+        Valid = 0,
+        Suspended = 1,
+        Revoked = 2,
     }
 
     #[contracttype]
@@ -26,13 +37,17 @@ mod contract {
         pub credential_type: u32,
         pub metadata_hash: Bytes,
         pub revoked: bool,
+        pub suspended: bool,
+        pub status: CredentialStatus,
         pub expires_at: Option<u64>,
+        pub version: u32,
     }
 
     #[contracttype]
     pub enum DataKey {
         Credential(u64),
         CredentialCount,
+        Nonce(u64),
     }
 
     #[contract]
@@ -54,15 +69,27 @@ mod contract {
                 return Err(ContractError::InvalidInput);
             }
 
-            // Get next credential ID
-            let count: u64 = env
+            // Reject duplicate requests (same nonce already processed)
+            if env
                 .storage()
                 .persistent()
-                .get(&DataKey::CredentialCount)
-                .unwrap_or(Ok(0))
-                .unwrap_or(0);
+                .get::<_, bool>(&DataKey::Nonce(_nonce))
+                .unwrap_or(false)
+            {
+                return Err(ContractError::DuplicateRequest);
+            }
 
-            let id = count + 1;
+            // Get next credential ID without panicking on storage errors
+            let count: u64 = match env.storage().persistent().get(&DataKey::CredentialCount) {
+                Some(v) => v,
+                None => 0,
+            };
+
+            // Checked arithmetic: return structured error instead of panicking
+            let id = match count.checked_add(1) {
+                Some(id) => id,
+                None => return Err(ContractError::Overflow),
+            };
 
             // Create credential
             let credential = Credential {
@@ -85,15 +112,57 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::CredentialCount, &id);
+            env.storage()
+                .persistent()
+                .set(&DataKey::Nonce(_nonce), &true);
 
             Ok(id)
         }
 
         pub fn get_credential(env: Env, credential_id: u64) -> Result<Credential, ContractError> {
-            env.storage()
+            match env
+                .storage()
                 .persistent()
                 .get(&DataKey::Credential(credential_id))
-                .ok_or(ContractError::CredentialNotFound)?
+            {
+                Some(cred) => Ok(cred),
+                None => Err(ContractError::CredentialNotFound),
+            }
+        }
+
+        /// Batch issuance: returns a structured error instead of panicking on
+        /// duplicate/rate-limited requests or arithmetic overflow.
+        pub fn issue_batch(
+            env: Env,
+            issuer: Address,
+            subject: Address,
+            credential_type: u32,
+            metadata_hashes: Vec<Bytes>,
+            expires_at: Option<u64>,
+            base_nonce: u64,
+        ) -> Result<Vec<u64>, ContractError> {
+            if metadata_hashes.is_empty() {
+                return Err(ContractError::InvalidInput);
+            }
+
+            let mut ids = Vec::new(&env);
+            for (i, metadata_hash) in metadata_hashes.iter().enumerate() {
+                let nonce = match base_nonce.checked_add(i as u64) {
+                    Some(n) => n,
+                    None => return Err(ContractError::Overflow),
+                };
+                let id = Self::issue_credential(
+                    env.clone(),
+                    issuer.clone(),
+                    subject.clone(),
+                    credential_type,
+                    metadata_hash,
+                    expires_at,
+                    nonce,
+                )?;
+                ids.push_back(id);
+            }
+            Ok(ids)
         }
     }
 }
@@ -142,4 +211,57 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(cred.expires_at, expires_at);
         }
     }
+
+    // Duplicate nonce must return a structured error, not panic
+    let _ = client.issue_credential(&issuer, &subject, &credential_type, &metadata_hash, &expires_at, &0u64);
+
+    // Batch issuance must never panic on arbitrary input
+    let mut hashes = soroban_sdk::Vec::new(&env);
+    hashes.push_back(metadata_hash.clone());
+    let _ = client.issue_batch(&issuer, &subject, &credential_type, &hashes, &expires_at, &1u64);
+
+    // Missing credential must return CredentialNotFound, not panic
+    let _ = client.get_credential(&u64::MAX);
 });
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn minimized_crash_input_does_not_panic() {
+        // Minimized input from fuzz_batch_operations crash (#2090)
+        let data: &[u8] = &[0u8; 32];
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let issuer = Address::generate(&env);
+        let subject = Address::generate(&env);
+        let metadata_hash = Bytes::from_slice(&env, &data[13..]);
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+
+        // Duplicate nonce returns DuplicateRequest instead of panicking
+        assert!(client
+            .issue_credential(&issuer, &subject, &0u32, &metadata_hash, &None, &0u64)
+            .is_ok());
+        assert_eq!(
+            client.issue_credential(&issuer, &subject, &0u32, &metadata_hash, &None, &0u64),
+            Err(contract::ContractError::DuplicateRequest)
+        );
+
+        // Missing credential returns CredentialNotFound
+        assert_eq!(
+            client.get_credential(&u64::MAX),
+            Err(contract::ContractError::CredentialNotFound)
+        );
+
+        // Batch issuance with duplicate nonces returns structured error
+        let mut hashes = soroban_sdk::Vec::new(&env);
+        hashes.push_back(metadata_hash.clone());
+        assert_eq!(
+            client.issue_batch(&issuer, &subject, &0u32, &hashes, &None, &0u64),
+            Err(contract::ContractError::DuplicateRequest)
+        );
+    }
+}
