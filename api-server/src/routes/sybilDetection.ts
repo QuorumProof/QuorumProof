@@ -16,14 +16,14 @@ const sybilService = new SybilDetectionService();
  * POST /api/sybil/record-event
  * Records a credential creation event for Sybil analysis
  */
-router.post('/record-event', validate(schemas.sybilRecordEvent), (req: Request, res: Response) => {
+router.post('/record-event', validate(schemas.sybilRecordEvent), async (req: Request, res: Response) => {
   try {
     const { address } = req.body as { address: string };
 
-    sybilService.recordCredentialCreation(address);
+    await sybilService.recordCredentialCreation(address);
 
-    const sybilScore = sybilService.getSybilScore(address);
-    const alerts = sybilService.getAlertsForAddress(address);
+    const sybilScore = await sybilService.getSybilScore(address);
+    const alerts = await sybilService.getAlertsForAddress(address);
 
     res.status(200).json({
       ok: true,
@@ -43,11 +43,11 @@ router.post('/record-event', validate(schemas.sybilRecordEvent), (req: Request, 
  * GET /api/sybil/score/:address
  * Gets the Sybil score for an address
  */
-router.get('/score/:address', (req: Request, res: Response) => {
+router.get('/score/:address', async (req: Request, res: Response) => {
   try {
     const address = (req.params.address || '') as string;
 
-    const sybilScore = sybilService.getSybilScore(address);
+    const sybilScore = await sybilService.getSybilScore(address);
 
     if (!sybilScore) {
       res.status(404).json(problemJson(404, 'not-found', `No Sybil score found for address: ${address}`));
@@ -65,11 +65,11 @@ router.get('/score/:address', (req: Request, res: Response) => {
  * GET /api/sybil/activity/:address
  * Gets the activity history for an address
  */
-router.get('/activity/:address', (req: Request, res: Response) => {
+router.get('/activity/:address', async (req: Request, res: Response) => {
   try {
     const address = (req.params.address || '') as string;
 
-    const activity = sybilService.getAccountActivity(address);
+    const activity = await sybilService.getAccountActivity(address);
 
     if (!activity) {
       res.status(404).json(problemJson(404, 'not-found', `No activity found for address: ${address}`));
@@ -87,11 +87,11 @@ router.get('/activity/:address', (req: Request, res: Response) => {
  * GET /api/sybil/alerts/:address
  * Gets active alerts for an address
  */
-router.get('/alerts/:address', (req: Request, res: Response) => {
+router.get('/alerts/:address', async (req: Request, res: Response) => {
   try {
     const address = (req.params.address || '') as string;
 
-    const alerts = sybilService.getAlertsForAddress(address);
+    const alerts = await sybilService.getAlertsForAddress(address);
 
     res.json({
       ok: true,
@@ -108,11 +108,11 @@ router.get('/alerts/:address', (req: Request, res: Response) => {
  * POST /api/sybil/dismiss-alert/:alert_id
  * Dismisses an anomaly alert
  */
-router.post('/dismiss-alert/:alert_id', validate(schemas.sybilDismissAlert), (req: Request, res: Response) => {
+router.post('/dismiss-alert/:alert_id', validate(schemas.sybilDismissAlert), async (req: Request, res: Response) => {
   try {
     const alert_id = req.params.alert_id as string;
 
-    const dismissed = sybilService.dismissAlert(alert_id);
+    const dismissed = await sybilService.dismissAlert(alert_id);
 
     if (!dismissed) {
       res.status(404).json(problemJson(404, 'not-found', `Alert ${alert_id} not found`));
@@ -130,9 +130,9 @@ router.post('/dismiss-alert/:alert_id', validate(schemas.sybilDismissAlert), (re
  * GET /api/sybil/high-risk-accounts
  * Gets all high-risk accounts based on Sybil scoring
  */
-router.get('/high-risk-accounts', (req: Request, res: Response) => {
+router.get('/high-risk-accounts', async (req: Request, res: Response) => {
   try {
-    const highRiskAccounts = sybilService.getHighRiskAccounts();
+    const highRiskAccounts = await sybilService.getHighRiskAccounts();
 
     res.json({
       ok: true,
@@ -149,9 +149,9 @@ router.get('/high-risk-accounts', (req: Request, res: Response) => {
  * GET /api/sybil/all-active-alerts
  * Gets all active alerts in the system
  */
-router.get('/all-active-alerts', (req: Request, res: Response) => {
+router.get('/all-active-alerts', async (req: Request, res: Response) => {
   try {
-    const alerts = sybilService.getAllActiveAlerts();
+    const alerts = await sybilService.getAllActiveAlerts();
 
     res.json({
       ok: true,

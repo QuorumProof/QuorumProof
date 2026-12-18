@@ -49,6 +49,16 @@ erDiagram
         JSONB metadata
         TIMESTAMPTZ created_at
     }
+    bbs_credentials {
+        TEXT id PK
+        TEXT stellar_address
+        TEXT claim_type
+        TEXT metadata_hash
+        TIMESTAMPTZ issued_at
+        TEXT issuer_key
+        TEXT status
+        TEXT signature
+    }
     credential_attestations {
         SERIAL id PK
         BIGINT credential_id UK
@@ -90,6 +100,14 @@ erDiagram
         TIMESTAMPTZ updated_at
         TIMESTAMPTZ promoted_at
     }
+    dashboard_access_logs {
+        BIGSERIAL id PK
+        VARCHAR_255 credential_id
+        VARCHAR_255 accessed_by
+        TIMESTAMPTZ accessed_at
+        TEXT reason
+        INTEGER duration_seconds
+    }
     decryption_audit_log {
         SERIAL id PK
         BIGINT credential_id
@@ -117,6 +135,32 @@ erDiagram
         INTEGER threshold
         BIGINT created_at
         BIGINT updated_at
+    }
+    metrics_daily_buckets {
+        DATE bucket_date PK
+        BIGINT issued_count
+        BIGINT attested_count
+        BIGINT revoked_count
+        BIGINT suspended_count
+        BIGINT verified_count
+        TEXT unique_issuers
+        TEXT unique_subjects
+        TEXT unique_attestors
+        DOUBLE anomaly_score
+        TIMESTAMPTZ updated_at
+    }
+    metrics_hourly_buckets {
+        DATE bucket_date PK
+        SMALLINT bucket_hour PK
+        BIGINT issued_count
+        BIGINT attested_count
+        BIGINT revoked_count
+        BIGINT suspended_count
+        BIGINT verified_count
+        TEXT unique_issuers
+        TEXT unique_subjects
+        TEXT unique_attestors
+        TIMESTAMPTZ updated_at
     }
     mfa_enrollments {
         TEXT user_id PK
@@ -151,6 +195,36 @@ erDiagram
         INTEGER credential_type_filters
         BOOLEAN enabled
         TIMESTAMPTZ updated_at
+    }
+    privilege_mfa_challenges {
+        TEXT user_id PK
+        TEXT method
+        TEXT code_salt
+        TEXT code_hash
+        TIMESTAMPTZ expires_at
+        INTEGER attempts
+        TIMESTAMPTZ created_at
+    }
+    privilege_pending_approvals {
+        TEXT request_id PK
+        TEXT user_id
+        TEXT new_role
+        TEXT reason
+        BOOLEAN mfa_verified
+        BOOLEAN approval_required
+        TEXT approvers
+        TEXT approved_by
+        TIMESTAMPTZ created_at
+    }
+    proof_requests {
+        TEXT id PK
+        INTEGER credential_id
+        TEXT claim_type
+        TEXT requester
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ expires_at
+        TEXT status
+        TEXT proof
     }
     recovery_otps {
         TEXT request_id PK
@@ -227,6 +301,37 @@ erDiagram
         TEXT checksum
         TIMESTAMPTZ applied_at
     }
+    sybil_account_activity {
+        TEXT address PK
+        INTEGER credential_count
+        TIMESTAMPTZ last_credential_created
+        BIGINT creation_timestamps
+    }
+    sybil_anomaly_alerts {
+        TEXT alert_id PK
+        TEXT address
+        TEXT alert_type
+        TEXT severity
+        TEXT description
+        JSONB evidence
+        TIMESTAMPTZ created_at
+        BOOLEAN dismissed
+    }
+    sybil_scores {
+        TEXT address PK
+        DOUBLE score
+        TEXT risk_level
+        JSONB factors
+        TIMESTAMPTZ calculated_at
+    }
+    third_party_attestations {
+        BIGSERIAL id PK
+        TEXT service_id
+        INTEGER credential_id
+        TEXT result
+        TEXT notes
+        TIMESTAMPTZ submitted_at
+    }
     tier_advancement_log {
         SERIAL id PK
         BIGINT credential_id
@@ -258,6 +363,21 @@ erDiagram
         INTEGER min_age_days
         TIMESTAMPTZ created_at
     }
+    time_lock_puzzles {
+        TEXT puzzle_id PK
+        TEXT difficulty
+        TEXT challenge
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ expires_at
+        BOOLEAN solved
+        TEXT solution
+    }
+    time_lock_solutions {
+        TEXT puzzle_id PK
+        TEXT solution
+        INTEGER verification_time_ms
+        TIMESTAMPTZ submitted_at
+    }
     users {
         BIGSERIAL id PK
         TEXT user_id UK
@@ -265,6 +385,13 @@ erDiagram
         TEXT role
         TIMESTAMPTZ created_at
         TIMESTAMPTZ updated_at
+    }
+    verification_services {
+        TEXT id PK
+        TEXT name
+        TEXT webhook_url
+        TEXT service_type
+        TIMESTAMPTZ registered_at
     }
     webhook_deliveries {
         TEXT id PK
@@ -292,6 +419,8 @@ erDiagram
     recovery_requests ||--o{ recovery_otps : "request_id"
     redemption_requests ||--o{ redemption_ledger : "redemption_request_id"
     reward_escrow ||--o{ redemption_requests : "reward_escrow_id"
+    verification_services ||--o{ third_party_attestations : "service_id"
+    time_lock_puzzles ||--o{ time_lock_solutions : "puzzle_id"
     webhook_registrations ||--o{ webhook_deliveries : "webhook_id"
 ```
 
@@ -303,16 +432,23 @@ erDiagram
 | `api_keys` | 7 | 0 | `0002_api_keys.up.sql` |
 | `audit_trail_summary` | 9 | 0 | `0009_audit_trail.up.sql` |
 | `auth_audit_log` | 8 | 0 | `0005_auth_audit.up.sql` |
+| `bbs_credentials` | 8 | 0 | `0010_bbs_credentials.up.sql` |
 | `credential_attestations` | 10 | 0 | `0007_holder_attestation.up.sql` |
 | `credential_change_history` | 11 | 0 | `0009_audit_trail.up.sql` |
 | `credential_rewards` | 5 | 0 | `0008_credential_redemption.up.sql` |
 | `credential_tiers` | 7 | 0 | `0007_credential_tiering.up.sql` |
+| `dashboard_access_logs` | 6 | 0 | `0010_dashboard_access_logs.up.sql` |
 | `decryption_audit_log` | 6 | 0 | `0008_threshold_encryption.up.sql` |
 | `decryption_authorizations` | 8 | 0 | `0008_threshold_encryption.up.sql` |
 | `encrypted_credentials` | 8 | 0 | `0008_threshold_encryption.up.sql` |
+| `metrics_daily_buckets` | 11 | 0 | `0014_metrics_aggregates.up.sql` |
+| `metrics_hourly_buckets` | 11 | 0 | `0014_metrics_aggregates.up.sql` |
 | `mfa_enrollments` | 9 | 0 | `0004_mfa.up.sql` |
 | `notification_history` | 11 | 0 | `0003_notifications.up.sql` |
 | `notification_preferences` | 8 | 0 | `0003_notifications.up.sql` |
+| `privilege_mfa_challenges` | 7 | 0 | `0013_privilege_escalation.up.sql` |
+| `privilege_pending_approvals` | 9 | 0 | `0013_privilege_escalation.up.sql` |
+| `proof_requests` | 8 | 0 | `0010_proof_requests.up.sql` |
 | `recovery_otps` | 4 | 1 | `0003_recovery.up.sql` |
 | `recovery_requests` | 13 | 0 | `0003_recovery.up.sql` |
 | `redemption_history` | 7 | 0 | `0008_credential_redemption.up.sql` |
@@ -321,11 +457,18 @@ erDiagram
 | `reward_escrow` | 9 | 0 | `0008_credential_redemption.up.sql` |
 | `reward_tiers` | 4 | 0 | `0008_credential_redemption.up.sql` |
 | `schema_migrations` | 3 | 0 | `0001_schema_migrations.up.sql` |
+| `sybil_account_activity` | 4 | 0 | `0011_sybil_detection.up.sql` |
+| `sybil_anomaly_alerts` | 8 | 0 | `0011_sybil_detection.up.sql` |
+| `sybil_scores` | 5 | 0 | `0011_sybil_detection.up.sql` |
+| `third_party_attestations` | 6 | 1 | `0010_verification_services.up.sql` |
 | `tier_advancement_log` | 6 | 0 | `0007_credential_tiers.up.sql` |
 | `tier_benefits` | 5 | 0 | `0007_credential_tiers.up.sql` |
 | `tier_progression_rules` | 7 | 0 | `0007_credential_tiering.up.sql` |
 | `tier_requirements` | 5 | 0 | `0007_credential_tiers.up.sql` |
+| `time_lock_puzzles` | 7 | 0 | `0012_time_lock_puzzles.up.sql` |
+| `time_lock_solutions` | 4 | 1 | `0012_time_lock_puzzles.up.sql` |
 | `users` | 6 | 0 | `0004_users.up.sql` |
+| `verification_services` | 5 | 0 | `0010_verification_services.up.sql` |
 | `webhook_deliveries` | 13 | 1 | `0006_webhooks.up.sql` |
 | `webhook_registrations` | 5 | 0 | `0006_webhooks.up.sql` |
 
@@ -337,6 +480,8 @@ erDiagram
 | `recovery_requests` | `recovery_otps` | `request_id` | `id` |
 | `redemption_requests` | `redemption_ledger` | `redemption_request_id` | `id` |
 | `reward_escrow` | `redemption_requests` | `reward_escrow_id` | `id` |
+| `verification_services` | `third_party_attestations` | `service_id` | `id` |
+| `time_lock_puzzles` | `time_lock_solutions` | `puzzle_id` | `puzzle_id` |
 | `webhook_registrations` | `webhook_deliveries` | `webhook_id` | `id` |
 
 ## Migration notes

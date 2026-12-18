@@ -91,6 +91,15 @@ export function getPool(): PgPool {
 }
 
 /**
+ * Return the shared pool if it has been initialised, otherwise `null`.
+ * Unlike `getPool()` this never throws, so stores can choose between
+ * Postgres and an in-memory fallback (tests, local runs without DATABASE_URL).
+ */
+export function tryGetPool(): PgPool | null {
+  return _pool;
+}
+
+/**
  * Gracefully drain and destroy the shared pool.  Call this during SIGTERM /
  * SIGINT handling so in-flight queries finish before the process exits.
  */
