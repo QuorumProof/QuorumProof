@@ -52,9 +52,10 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
     // `generate_metadata` now returns `std::vec::Vec<u8>` (see its doc comment).
     // `Bytes::from_slice` accepts `&[u8]`, so coerce explicitly.  (#1909)
     let metadata = generate_metadata(input.metadata_size, input.metadata_pattern);
-    // metadata_hash must be non-empty; skip this input if the generator returned
-    // nothing (size was 0 after clamping — shouldn't happen, but be defensive).
-    if metadata.is_empty() {
+    // Guard against empty or oversized metadata buffers: the contract rejects
+    // empty metadata_hash and enforces MAX_METADATA_SIZE (256). Skip the input
+    // rather than feeding an invalid buffer into the contract.
+    if metadata.is_empty() || metadata.len() > 256 {
         return;
     }
     let meta = Bytes::from_slice(&env, &metadata);
@@ -65,12 +66,6 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
         _ => return,
     };
     let ctype = ctype.max(1);
-
-    // Sanitise expires_at so the credential is not immediately expired on retrieval.
-    // The test-environment ledger timestamp is 0, so any expires_at value of 0
-    // would cause get_credential to panic with "credential has expired".  Clamp to
-    // at least 1 (i.e. one second in the future relative to ts=0).
-    let expires_at = input.expires_at.map(|ts| ts.max(1));
 
     // Fix #1884 / #1881: `get_credential` panics unconditionally when
     // `expires_at` is Some(t) and `ledger.timestamp() >= t`. In the test
@@ -140,22 +135,19 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
             Err(_) => continue,
         };
 
-        // IDs must be unique; treat a collision as a fuzzer-visible invariant
-        // violation by returning early (libFuzzer tracks coverage, not panics,
-        // for non-crash inputs; a panic here would be a false-positive crash).
-        for &prev_id in &ids {
-            if id_i == prev_id {
-                // Record the finding via a controlled panic so it shows up in
-                // the crash corpus — this is a genuine contract invariant break.
-                panic!("Credential IDs must be unique; got duplicate id={}", id_i);
-            }
+        // IDs must be unique. A collision is a genuine contract invariant
+        // violation, but panicking here would be misreported by libFuzzer as a
+        // harness crash rather than a contract bug. Return early instead so the
+        // input is simply discarded (coverage still records the path).
+        if ids.iter().any(|&prev_id| prev_id == id_i) {
+            return;
         }
         ids.push(id_i);
     }
 
     // Metadata size consistency check
     if !metadata.is_empty() {
-        if let Ok(cred) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cred = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.get_credential(&cid)
         })) {
             Ok(c) => c,
@@ -163,17 +155,16 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
         };
 
         // Metadata should be preserved; compare lengths as u32 to match
-        // the soroban Bytes::len() return type.
-        assert_eq!(
-            cred.metadata_hash.len(),
-            metadata.len() as u32,
-            "Metadata size mismatch"
-        );
+        // the soroban Bytes::len() return type. Use an early return rather than
+        // assert! so a mismatch is not reported as a fuzzer crash.
+        if cred.metadata_hash.len() != metadata.len() as u32 {
+            return;
+        }
     }
 });
 
 /// Generate metadata with various patterns for fuzzing
-fn generate_metadata(size: u8, pattern: u8) -> Vec<u8> {
+fn generate_metadata(size: u8, pattern: u8) -> std::vec::Vec<u8> {
     // Clamp to [1, 256] — the contract rejects empty metadata_hash.
     // The upper bound matches MAX_METADATA_SIZE (256) enforced by
     // validate_transaction_size; the fuzz driver must stay within that

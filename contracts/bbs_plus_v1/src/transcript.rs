@@ -29,10 +29,14 @@ impl Transcript {
 
     /// Append labeled data to transcript
     pub fn append(&mut self, label: &[u8], data: &[u8]) {
-        // Length-encoding prevents collision attacks
-        self.hash_state.update(&(label.len() as u32).to_le_bytes());
+        // Length-encoding prevents collision attacks. Use saturating
+        // conversion so oversized inputs can never silently wrap/truncate
+        // the length prefix into a colliding value.
+        let label_len = u32::try_from(label.len()).unwrap_or(u32::MAX);
+        let data_len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        self.hash_state.update(&label_len.to_le_bytes());
         self.hash_state.update(label);
-        self.hash_state.update(&(data.len() as u32).to_le_bytes());
+        self.hash_state.update(&data_len.to_le_bytes());
         self.hash_state.update(data);
     }
 
@@ -72,13 +76,20 @@ impl Transcript {
 
     /// Squeeze multiple bytes (for arbitrary challenge generation)
     pub fn squeeze_bytes(&mut self, length: usize) -> Vec<u8> {
+        if length == 0 {
+            return Vec::new();
+        }
+
         let mut output = Vec::with_capacity(length);
         let mut hasher = Sha256::new();
         hasher.update(self.hash_state.finalize_reset());
 
         while output.len() < length {
             let hash = hasher.clone().finalize();
-            let to_add = (length - output.len()).min(32);
+            let remaining = length - output.len();
+            let to_add = remaining.min(hash.len());
+            // `to_add` is always >= 1 here since remaining > 0 and hash.len() > 0,
+            // so the loop is guaranteed to make progress and terminate.
             output.extend_from_slice(&hash[..to_add]);
             hasher.update(&hash);
         }

@@ -123,31 +123,40 @@ impl PresentationProof {
 }
 
 fn read_g1(bytes: &[u8], offset: &mut usize) -> BbsResult<G1> {
-    if *offset + 48 > bytes.len() {
+    let end = offset
+        .checked_add(48)
+        .ok_or(BbsError::DeserializationError)?;
+    if end > bytes.len() {
         return Err(BbsError::DeserializationError);
     }
     let mut buf = [0u8; 48];
-    buf.copy_from_slice(&bytes[*offset..*offset + 48]);
-    *offset += 48;
+    buf.copy_from_slice(&bytes[*offset..end]);
+    *offset = end;
     G1::from_bytes(&buf)
 }
 
 fn read_fr(bytes: &[u8], offset: &mut usize) -> BbsResult<Fr> {
-    if *offset + 32 > bytes.len() {
+    let end = offset
+        .checked_add(32)
+        .ok_or(BbsError::DeserializationError)?;
+    if end > bytes.len() {
         return Err(BbsError::DeserializationError);
     }
     let mut buf = [0u8; 32];
-    buf.copy_from_slice(&bytes[*offset..*offset + 32]);
-    *offset += 32;
+    buf.copy_from_slice(&bytes[*offset..end]);
+    *offset = end;
     Fr::from_bytes(&buf)
 }
 
 fn read_indexed_map(bytes: &[u8], offset: &mut usize) -> BbsResult<BTreeMap<u32, Fr>> {
-    if *offset + 4 > bytes.len() {
+    let count_end = offset
+        .checked_add(4)
+        .ok_or(BbsError::DeserializationError)?;
+    if count_end > bytes.len() {
         return Err(BbsError::DeserializationError);
     }
     let mut count_bytes = [0u8; 4];
-    count_bytes.copy_from_slice(&bytes[*offset..*offset + 4]);
+    count_bytes.copy_from_slice(&bytes[*offset..count_end]);
     let raw_count = u32::from_le_bytes(count_bytes);
     // Reject any count that exceeds the per-credential message limit.  Without
     // this bound a fuzzer can supply a 4-byte count of 0xFFFF_FFFF and cause
@@ -158,7 +167,7 @@ fn read_indexed_map(bytes: &[u8], offset: &mut usize) -> BbsResult<BTreeMap<u32,
         return Err(BbsError::DeserializationError);
     }
     let count = raw_count as usize;
-    *offset += 4;
+    *offset = count_end;
 
     // Each map entry is 4 bytes (index) + 32 bytes (Fr scalar) = 36 bytes.
     // Guard against a crafted count larger than the remaining buffer could ever
@@ -177,13 +186,16 @@ fn read_indexed_map(bytes: &[u8], offset: &mut usize) -> BbsResult<BTreeMap<u32,
 
     let mut map = BTreeMap::new();
     for _ in 0..count {
-        if *offset + 4 > bytes.len() {
+        let idx_end = offset
+            .checked_add(4)
+            .ok_or(BbsError::DeserializationError)?;
+        if idx_end > bytes.len() {
             return Err(BbsError::DeserializationError);
         }
         let mut idx_bytes = [0u8; 4];
-        idx_bytes.copy_from_slice(&bytes[*offset..*offset + 4]);
+        idx_bytes.copy_from_slice(&bytes[*offset..idx_end]);
         let idx = u32::from_le_bytes(idx_bytes);
-        *offset += 4;
+        *offset = idx_end;
         let val = read_fr(bytes, offset)?;
         map.insert(idx, val);
     }
@@ -297,14 +309,23 @@ impl BbsPresentation {
         // T2 = D*r3~ + Q1*s~ + sum(H_j * m~_j) over hidden j
         let mut t2 = d.mul(&rnd.r3_tilde).add(&vk.q1.mul(&rnd.s_tilde));
         for &idx in &hidden_indices {
-            let h_j = &vk.message_generators[idx as usize];
-            let m_tilde_j = rnd.hidden_tildes.get(&idx).expect("sampled above");
+            let h_j = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let m_tilde_j = rnd
+                .hidden_tildes
+                .get(&idx)
+                .ok_or(BbsError::InvalidProofStructure)?;
             t2 = t2.add(&h_j.mul(m_tilde_j));
         }
 
         let mut revealed_messages = RevealedSet::new();
         for &idx in revealed_indices {
-            revealed_messages.insert(idx, messages[idx as usize]);
+            let msg = messages
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            revealed_messages.insert(idx, *msg);
         }
 
         let challenge = compute_challenge(
@@ -325,8 +346,14 @@ impl BbsPresentation {
 
         let mut hidden_message_hats = BTreeMap::new();
         for &idx in &hidden_indices {
-            let m_tilde_j = rnd.hidden_tildes.get(&idx).expect("sampled above");
-            let m_hat_j = m_tilde_j.add(&messages[idx as usize].mul(&challenge));
+            let m_tilde_j = rnd
+                .hidden_tildes
+                .get(&idx)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let msg = messages
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let m_hat_j = m_tilde_j.add(&msg.mul(&challenge));
             hidden_message_hats.insert(idx, m_hat_j);
         }
 
@@ -398,7 +425,11 @@ impl BbsPresentation {
         // Bv = P1 + sum(H_i * revealed_i)
         let mut bv = base_generator();
         for (&idx, val) in &proof.revealed_messages {
-            bv = bv.add(&vk.message_generators[idx as usize].mul(val));
+            let h_i = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            bv = bv.add(&h_i.mul(val));
         }
 
         // T2' = Bv*c + D*r3^ + Q1*s^ + sum(H_j * m^_j) over hidden j
@@ -407,7 +438,11 @@ impl BbsPresentation {
             .add(&proof.d.mul(&proof.r3_hat))
             .add(&vk.q1.mul(&proof.s_hat));
         for (&idx, m_hat) in &proof.hidden_message_hats {
-            t2 = t2.add(&vk.message_generators[idx as usize].mul(m_hat));
+            let h_j = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            t2 = t2.add(&h_j.mul(m_hat));
         }
 
         let expected_challenge = compute_challenge(
