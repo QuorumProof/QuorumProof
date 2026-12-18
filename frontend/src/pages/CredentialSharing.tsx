@@ -15,18 +15,16 @@ import {
   type SharePermission,
   type ShareToken,
 } from '../lib/shareTokenStorage';
+import {
+  ACCESS_LOG_MAX_ENTRIES,
+  loadAccessLog,
+  saveAccessLog,
+  type AccessLogEntry,
+} from '../lib/accessLogStorage';
 
 export type { SharePermission } from '../lib/shareTokenStorage';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
-
-interface AccessLogEntry {
-  tokenId: string;
-  credentialId: string;
-  accessedAt: number;
-  permission: SharePermission;
-  verifier: string;
-}
 
 const PERMISSION_LABELS: Record<SharePermission, { label: string; desc: string }> = {
   'read-only':   { label: 'Read-only',   desc: 'View credential metadata only' },
@@ -41,7 +39,6 @@ const EXPIRY_OPTIONS = [
   { hours: 168,  label: '7 days' },
 ];
 
-const LOG_KEY = 'qp_access_log';
 
 // ── QR code via api.qrserver.com (no extra dependency) ───────────────────────────
 function qrUrl(data: string): string {
@@ -49,12 +46,6 @@ function qrUrl(data: string): string {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-function loadLog(): AccessLogEntry[] {
-  try { return JSON.parse(localStorage.getItem(LOG_KEY) ?? '[]'); } catch { return []; }
-}
-function saveLog(log: AccessLogEntry[]) {
-  localStorage.setItem(LOG_KEY, JSON.stringify(log));
-}
 
 // ── Component ─────────────────────────────────────────────────────────────────
 export default function CredentialSharing() {
@@ -78,7 +69,7 @@ export default function CredentialSharing() {
   useEffect(() => {
     // Links are not stored, so restored tokens can be revoked but not copied.
     setTokens(loadStoredShareTokens().map((t) => ({ ...t, link: null, qrDataUrl: null })));
-    setAccessLog(loadLog());
+    setAccessLog(loadAccessLog());
   }, []);
 
   // Simulate an access log entry when a link is copied (demo behaviour)
@@ -90,9 +81,11 @@ export default function CredentialSharing() {
       permission: token.permission,
       verifier: 'self (link copied)',
     };
-    const updated = [entry, ...loadLog()].slice(0, 200);
-    saveLog(updated);
-    setAccessLog(updated);
+    setAccessLog((prev) => {
+      const updated = [entry, ...prev].slice(0, ACCESS_LOG_MAX_ENTRIES);
+      saveAccessLog(updated);
+      return updated;
+    });
   }, []);
 
   async function handleGenerate() {
@@ -291,13 +284,16 @@ export default function CredentialSharing() {
             <span className="detail-card__title">ACCESS LOG</span>
             <button
               className="btn btn--ghost btn--sm"
-              onClick={() => { saveLog([]); setAccessLog([]); }}
+              onClick={() => { saveAccessLog([]); setAccessLog([]); }}
               aria-label="Clear access log"
             >
               🗑 Clear
             </button>
           </div>
           <div className="detail-card__body">
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              Stored only in this browser on this device. Keeps the {ACCESS_LOG_MAX_ENTRIES} most recent events.
+            </p>
             {accessLog.length === 0 ? (
               <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No access events recorded yet.</p>
             ) : (

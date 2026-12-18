@@ -79,20 +79,24 @@ export function loadStoredShareTokens(now: number = Date.now()): StoredShareToke
     raw = [];
   }
   const pruned = pruneStoredShareTokens(raw, now);
-  try {
-    if (JSON.stringify(pruned) !== JSON.stringify(raw)) {
-      saveStoredShareTokens(pruned);
-    }
-  } catch {
-    // Storage unavailable: the in-memory list is still correct for this session.
+  if (JSON.stringify(pruned) !== JSON.stringify(raw)) {
+    saveStoredShareTokens(pruned);
   }
   return pruned;
 }
 
-/** Write tokens to localStorage. Only the safe fields are ever persisted. */
-export function saveStoredShareTokens(tokens: StoredShareToken[]): void {
-  localStorage.setItem(
-    SHARE_TOKEN_STORAGE_KEY,
-    JSON.stringify(tokens.map(toStoredShareToken)),
-  );
+/**
+ * Write tokens to localStorage. Only the safe fields are ever persisted.
+ * Returns false if storage is full or unavailable; the in-memory list still works.
+ */
+export function saveStoredShareTokens(tokens: StoredShareToken[]): boolean {
+  try {
+    localStorage.setItem(
+      SHARE_TOKEN_STORAGE_KEY,
+      JSON.stringify(tokens.map(toStoredShareToken)),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
