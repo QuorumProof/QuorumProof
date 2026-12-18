@@ -58,6 +58,39 @@ Crash inputs are written to `fuzz/artifacts/<target>/` automatically by
 libFuzzer.  Commit any non-trivial reproducer to `fuzz/corpus/<target>/` so
 it is exercised on all future runs.
 
+## Triaging a nightly crash
+
+Nightly findings (e.g. #2091, #2092, #2093, #2094) arrive as issues labeled
+`bug`, `security`, and `fuzz-crash`, each linking to the failing Actions run.
+To triage one:
+
+1. **Download the crash artifact.** Open the linked Actions run, scroll to the
+   *Artifacts* section, and download `fuzz-crashes-<target>` (or fetch it with
+   `gh run download <run-id> -n fuzz-crashes-<target>`).  It contains the
+   reproducing input file.
+2. **Reproduce locally.** Run the target against the saved input:
+
+   ```bash
+   cd fuzz
+   cargo +nightly fuzz run <target> <path/to/crash-input>
+   ```
+
+   Note that the fuzz targets no longer swallow contract panics via
+   `catch_unwind` — a panic in the contract surfaces as a fuzz failure, so a
+   reproduced panic is a real bug to fix rather than a harness artefact.
+3. **Fix the root cause** in the contract or library code, then add the input
+   to `fuzz/corpus/<target>/` as a regression seed so the case is exercised on
+   every future run:
+
+   ```bash
+   cp <path/to/crash-input> fuzz/corpus/<target>/
+   ```
+
+4. **Confirm the fix.** Re-run the target locally, then re-run the nightly
+   workflow (`gh workflow run fuzz-nightly.yml`) and verify the job passes
+   with the new corpus seed in place.  Close the issue once the nightly run is
+   green.
+
 ## Adding a new target
 
 1. Add a new file in `fuzz/fuzz_targets/`.

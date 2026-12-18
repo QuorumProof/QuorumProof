@@ -35,10 +35,9 @@ impl Fr {
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
         let scalar = Scalar::from_bytes(bytes);
-        if scalar.is_some().into() {
-            Ok(Fr(scalar.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Option::<Scalar>::from(scalar) {
+            Some(s) => Ok(Fr(s)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -141,10 +140,9 @@ impl G1 {
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
         let point = G1Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G1(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG1Point)
+        match Option::<G1Affine>::from(point) {
+            Some(p) => Ok(G1(p)),
+            None => Err(BbsError::InvalidG1Point),
         }
     }
 
@@ -196,10 +194,9 @@ impl G2 {
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
         let point = G2Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G2(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG2Point)
+        match Option::<G2Affine>::from(point) {
+            Some(p) => Ok(G2(p)),
+            None => Err(BbsError::InvalidG2Point),
         }
     }
 
@@ -388,5 +385,45 @@ mod tests {
         let g1 = G1::generator();
         let a = Fr::one();
         assert!(msm_g1(&vec![g1], &vec![a, a]).is_err());
+    }
+
+    #[test]
+    fn test_msm_g1_empty_slices_returns_identity() {
+        let result = msm_g1(&[], &[]).unwrap();
+        assert!(result.is_identity());
+    }
+
+    #[test]
+    fn test_sum_g1_empty_slice_returns_identity() {
+        assert!(sum_g1(&[]).is_identity());
+    }
+
+    #[test]
+    fn test_linear_combination_g1_zero_scalars_is_identity() {
+        let p = G1::generator();
+        let q = G1::hash_to_curve(b"q", b"QUORUMPROOF-BBS-TEST_XMD:SHA-256_SSWU_RO_");
+        let zero = Fr::zero();
+        let result = linear_combination_g1(&p, &zero, &q, &zero);
+        assert!(result.is_identity());
+    }
+
+    #[test]
+    fn test_fr_from_bytes_rejects_non_canonical_without_panicking() {
+        // All-ones is >= the field modulus, so it must be rejected cleanly.
+        let bytes = [0xFFu8; 32];
+        assert!(matches!(Fr::from_bytes(&bytes), Err(BbsError::InvalidScalar)));
+    }
+
+    #[test]
+    fn test_g1_from_bytes_rejects_malformed_without_panicking() {
+        // All-ones has the compression flag set but is not a valid point.
+        let bytes = [0xFFu8; 48];
+        assert!(matches!(G1::from_bytes(&bytes), Err(BbsError::InvalidG1Point)));
+    }
+
+    #[test]
+    fn test_g2_from_bytes_rejects_malformed_without_panicking() {
+        let bytes = [0xFFu8; 96];
+        assert!(matches!(G2::from_bytes(&bytes), Err(BbsError::InvalidG2Point)));
     }
 }

@@ -66,12 +66,6 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
     };
     let ctype = ctype.max(1);
 
-    // Sanitise expires_at so the credential is not immediately expired on retrieval.
-    // The test-environment ledger timestamp is 0, so any expires_at value of 0
-    // would cause get_credential to panic with "credential has expired".  Clamp to
-    // at least 1 (i.e. one second in the future relative to ts=0).
-    let expires_at = input.expires_at.map(|ts| ts.max(1));
-
     // Fix #1884 / #1881: `get_credential` panics unconditionally when
     // `expires_at` is Some(t) and `ledger.timestamp() >= t`. In the test
     // environment the ledger timestamp starts at 0, so any `Some(0)` or
@@ -80,11 +74,11 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
     // call to panic with "credential has expired".
     //
     // We normalise the expiry to either `None` or a strictly-future
-    // timestamp (ledger timestamp + 1) so that `get_credential` never hits
-    // the expiry panic for a credential we just issued. This mirrors the
-    // real-world invariant: a credential with an expiry in the past is
-    // structurally invalid and should be rejected at issuance, not silently
-    // accepted only to panic on the first read.
+    // timestamp so that `get_credential` never hits the expiry panic for a
+    // credential we just issued. This mirrors the real-world invariant: a
+    // credential with an expiry in the past is structurally invalid and
+    // should be rejected at issuance, not silently accepted only to panic on
+    // the first read.
     let now = env.ledger().timestamp();
     let expires_at: Option<u64> = match input.expires_at {
         None => None,
@@ -96,34 +90,21 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
         }
     };
 
-    // Test single issuance
-    let cid = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.issue_credential(&issuer, &subject, &ctype, &meta, &expires_at, &0u64)
-    })) {
-        Ok(id) => id,
-        Err(_) => return, // Contract rejected input — expected for invalid cases
-    };
+    // Test single issuance. Contract panics must surface as fuzz failures
+    // (#2092 / #2094), so do not swallow them with catch_unwind.
+    let cid = client.issue_credential(&issuer, &subject, &ctype, &meta, &expires_at, &0u64);
 
     // Verify credential was created
-    let credential = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.get_credential(&cid)
-    })) {
-        Ok(cred) => cred,
-        Err(_) => return,
-    };
+    let credential = client.get_credential(&cid);
 
-    // Validate credential properties; use if-checks rather than assert! so a
-    // contract-state inconsistency surfaces as a hang/slow rather than a panic
-    // that libFuzzer reports as a crash.
-    if credential.subject != subject {
-        return;
-    }
-    if credential.credential_type != ctype {
-        return;
-    }
-    if credential.revoked {
-        return;
-    }
+    // Validate credential properties. The contract is expected to succeed for
+    // this sanitised input, so any mismatch is a genuine invariant violation.
+    assert_eq!(credential.subject, subject, "subject mismatch");
+    assert_eq!(
+        credential.credential_type, ctype,
+        "credential_type mismatch"
+    );
+    assert!(!credential.revoked, "freshly issued credential is revoked");
 
     // Test multiple issuances for ID uniqueness
     let count = (input.issuance_count as usize).clamp(1, 10);
@@ -131,36 +112,31 @@ fuzz_target!(|input: CredentialIssuanceFuzzInput| {
 
     for i in 1..count {
         let subject_i = Address::generate(&env);
-        let ctype_i = (ctype.wrapping_add(i as u32)).max(1);
+        let ctype_i = ctype.checked_add(i as u32).unwrap_or(u32::MAX).max(1);
 
-        let id_i = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.issue_credential(&issuer, &subject_i, &ctype_i, &meta, &expires_at, &0u64)
-        })) {
-            Ok(id) => id,
-            Err(_) => continue,
-        };
+        let id_i = client.issue_credential(
+            &issuer,
+            &subject_i,
+            &ctype_i,
+            &meta,
+            &expires_at,
+            &0u64,
+        );
 
-        // IDs must be unique; treat a collision as a fuzzer-visible invariant
-        // violation by returning early (libFuzzer tracks coverage, not panics,
-        // for non-crash inputs; a panic here would be a false-positive crash).
+        // IDs must be unique; a collision is a genuine contract invariant break.
         for &prev_id in &ids {
-            if id_i == prev_id {
-                // Record the finding via a controlled panic so it shows up in
-                // the crash corpus — this is a genuine contract invariant break.
-                panic!("Credential IDs must be unique; got duplicate id={}", id_i);
-            }
+            assert_ne!(
+                id_i, prev_id,
+                "Credential IDs must be unique; got duplicate id={}",
+                id_i
+            );
         }
         ids.push(id_i);
     }
 
     // Metadata size consistency check
     if !metadata.is_empty() {
-        if let Ok(cred) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.get_credential(&cid)
-        })) {
-            Ok(c) => c,
-            Err(_) => return,
-        };
+        let cred = client.get_credential(&cid);
 
         // Metadata should be preserved; compare lengths as u32 to match
         // the soroban Bytes::len() return type.
