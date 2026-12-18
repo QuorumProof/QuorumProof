@@ -13,13 +13,15 @@
  *   Stable now → Maintenance 2026-09-01 → Sunset 2027-03-01
  */
 
-import { Router } from 'express';
+import { Router, Express } from 'express';
+import { requireAuth } from '../../middleware/auth.js';
+import { v1Compat } from '../../middleware/v1Compat.js';
 
 // ── Route imports ──────────────────────────────────────────────────────────────
 import slicesRouter from '../slices.js';
 import credentialsRouter from '../credentials.js';
 import credentialExportRouter from '../credentialExport.js';
-import verifyRouter from '../verify.js';
+import { createVerifyRouter } from '../verify.js';
 import notificationsRouter from '../notifications.js';
 import analyticsRouter from '../analytics.js';
 import issuerAnalyticsRouter from '../issuerAnalytics.js';
@@ -61,12 +63,13 @@ export function createV1Router(soroban = sorobanClient): Router {
   router.use('/credentials', consentRouter);             // Consent management
 
   // Verification
-  router.use('/verify', verifyRouter);
+  router.use('/verify', createVerifyRouter(soroban));
 
   // Notifications & analytics
   router.use('/notifications', notificationsRouter);
   router.use('/analytics', analyticsRouter);
-  router.use('/analytics', issuerAnalyticsRouter);       // Issuer-scoped analytics
+  // Issuer-scoped analytics require auth, matching the /api/analytics mount (#1748).
+  router.use('/analytics', requireAuth, issuerAnalyticsRouter);
 
   // Attestors & issuers
   router.use('/attestor', attestorRouter);
@@ -84,10 +87,19 @@ export function createV1Router(soroban = sorobanClient): Router {
   router.use('/api-keys', apiKeysRouter);
   router.use('/oauth2', oauth2Router);
 
-  // Credential holder dashboard
-  router.use('/me', createDashboardRouter(soroban));
+  // Credential holder dashboard (auth required, matching the /api/me mount)
+  router.use('/me', requireAuth, createDashboardRouter(soroban));
 
   return router;
 }
 
 export default createV1Router();
+
+/**
+ * Mounts the v1 surface at /api/v1 with the response-envelope layer (#2124).
+ * Every route here is the same router the unversioned /api/* path uses, so v1
+ * adds no new endpoints beyond what /api/* already exposes.
+ */
+export function mountV1Routes(app: Pick<Express, 'use'>, soroban = sorobanClient): void {
+  app.use('/api/v1', v1Compat, createV1Router(soroban));
+}

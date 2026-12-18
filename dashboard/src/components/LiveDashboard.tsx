@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
+import {
+  DashboardAuthError,
+  readDashboardAccessToken,
+  requestDashboardWsToken,
+} from '../lib/dashboardSession'
 
 interface DashboardStats {
   issuances_per_minute: number[]
@@ -18,18 +23,42 @@ export function getWebSocketUrl(
 
 const WS_URL = getWebSocketUrl(import.meta.env.VITE_WS_URL)
 
-// Auth token from env — required by the server's /ws endpoint.
-// Set VITE_DASHBOARD_TOKEN to a valid operator token before running.
-const DASHBOARD_TOKEN =
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_DASHBOARD_TOKEN) || ''
-
 // Reconnect back-off parameters
 const BACKOFF_BASE_MS = 3_000
 const BACKOFF_MAX_MS = 30_000
 const BACKOFF_MAX_ATTEMPTS = 10
 
-// Auth-rejection close code sent by the API server
+// Auth-rejection close code sent by the API server. The client uses the same
+// code when it has no usable session, so both paths land in "auth_error".
 const WS_CLOSE_UNAUTHORIZED = 4401
+// WebSocket.OPEN; spelled out so the check works with test doubles of the global.
+const WS_OPEN_STATE = 1
+
+/**
+ * Subscribe this socket to dashboard stats using a short-lived token obtained
+ * from the signed-in admin's access token. Closes the socket with 4401 when
+ * the admin is not signed in or the API rejects them; closes it normally on
+ * other failures so the usual back-off reconnect applies.
+ */
+async function subscribeDashboard(ws: WebSocket): Promise<void> {
+  const accessToken = readDashboardAccessToken()
+  if (!accessToken) {
+    ws.close(WS_CLOSE_UNAUTHORIZED, 'not signed in')
+    return
+  }
+  try {
+    const token = await requestDashboardWsToken(accessToken)
+    if (ws.readyState !== WS_OPEN_STATE) return
+    ws.send(JSON.stringify({ type: 'subscribe_dashboard', token }))
+  } catch (err) {
+    if (ws.readyState !== WS_OPEN_STATE) return
+    if (err instanceof DashboardAuthError) {
+      ws.close(WS_CLOSE_UNAUTHORIZED, 'unauthorized')
+    } else {
+      ws.close()
+    }
+  }
+}
 
 /**
  * Compute exponential back-off with full jitter.
@@ -219,13 +248,8 @@ export function LiveDashboard() {
       attemptRef.current = 0
       setAttempt(0)
 
-      // Send subscription message with auth token
-      ws.send(
-        JSON.stringify({
-          type: 'subscribe_dashboard',
-          ...(DASHBOARD_TOKEN ? { token: DASHBOARD_TOKEN } : {}),
-        })
-      )
+      // Exchange the admin session for a short-lived token, then subscribe.
+      void subscribeDashboard(ws)
     }
 
     ws.onmessage = (ev) => {
@@ -324,7 +348,7 @@ export function LiveDashboard() {
 
       {connState === 'auth_error' && (
         <div className="live-dashboard__auth-error" role="alert">
-          Authorization failed. Check that VITE_DASHBOARD_TOKEN is set correctly.
+          Authorization failed. Sign in as an administrator to view the live dashboard.
         </div>
       )}
 

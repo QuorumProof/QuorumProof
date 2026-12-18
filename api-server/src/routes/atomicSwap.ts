@@ -5,7 +5,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { AtomicSwapService } from '../services/atomicSwap.js';
+import { AtomicSwapService, AtomicSwapNotFoundError } from '../services/atomicSwap.js';
 import { problemJson } from '../middleware/problemDetails.js';
 import { validate, schemas } from '../middleware/validate.js';
 
@@ -16,7 +16,7 @@ const swapService = new AtomicSwapService();
  * POST /api/atomic-swap/initiate
  * Initiates a new atomic swap between two parties
  */
-router.post('/initiate', validate(schemas.atomicSwapInitiate), (req: Request, res: Response) => {
+router.post('/initiate', validate(schemas.atomicSwapInitiate), async (req: Request, res: Response) => {
   try {
     const {
       initiator_address,
@@ -45,7 +45,7 @@ router.post('/initiate', validate(schemas.atomicSwapInitiate), (req: Request, re
       return;
     }
 
-    const swap = swapService.initiateSwap(
+    const swap = await swapService.initiateSwap(
       initiator_address,
       responder_address,
       initiator_credential_id,
@@ -55,7 +55,8 @@ router.post('/initiate', validate(schemas.atomicSwapInitiate), (req: Request, re
     res.status(201).json({ ok: true, data: swap });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    res.status(400).json(problemJson(400, 'swap-error', msg));
+    const status = error instanceof AtomicSwapNotFoundError ? 404 : 400;
+    res.status(status).json(problemJson(status, 'swap-error', msg));
   }
 });
 
@@ -63,7 +64,7 @@ router.post('/initiate', validate(schemas.atomicSwapInitiate), (req: Request, re
  * POST /api/atomic-swap/:swap_id/lock
  * Locks a participant's credential
  */
-router.post('/:swap_id/lock', validate({ ...schemas.atomicSwapIdParams, ...schemas.atomicSwapLock }), (req: Request, res: Response) => {
+router.post('/:swap_id/lock', validate({ ...schemas.atomicSwapIdParams, ...schemas.atomicSwapLock }), async (req: Request, res: Response) => {
   try {
     const swap_id = (req.params.swap_id || '') as string;
     const { participant_address } = req.body as Record<string, unknown>;
@@ -73,11 +74,12 @@ router.post('/:swap_id/lock', validate({ ...schemas.atomicSwapIdParams, ...schem
       return;
     }
 
-    const swap = swapService.lockCredential(swap_id, participant_address);
+    const swap = await swapService.lockCredential(swap_id, participant_address);
     res.json({ ok: true, data: swap });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    res.status(400).json(problemJson(400, 'swap-error', msg));
+    const status = error instanceof AtomicSwapNotFoundError ? 404 : 400;
+    res.status(status).json(problemJson(status, 'swap-error', msg));
   }
 });
 
@@ -85,7 +87,7 @@ router.post('/:swap_id/lock', validate({ ...schemas.atomicSwapIdParams, ...schem
  * POST /api/atomic-swap/:swap_id/complete
  * Completes an atomic swap
  */
-router.post('/:swap_id/complete', validate({ ...schemas.atomicSwapIdParams, ...schemas.atomicSwapComplete }), (req: Request, res: Response) => {
+router.post('/:swap_id/complete', validate({ ...schemas.atomicSwapIdParams, ...schemas.atomicSwapComplete }), async (req: Request, res: Response) => {
   try {
     const swap_id = (req.params.swap_id || '') as string;
     const { initiator_signature, responder_signature } = req.body as Record<string, unknown>;
@@ -100,11 +102,12 @@ router.post('/:swap_id/complete', validate({ ...schemas.atomicSwapIdParams, ...s
       return;
     }
 
-    const swap = swapService.completeSwap(swap_id, initiator_signature, responder_signature);
+    const swap = await swapService.completeSwap(swap_id, initiator_signature, responder_signature);
     res.json({ ok: true, data: swap });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    res.status(400).json(problemJson(400, 'swap-error', msg));
+    const status = error instanceof AtomicSwapNotFoundError ? 404 : 400;
+    res.status(status).json(problemJson(status, 'swap-error', msg));
   }
 });
 
@@ -112,7 +115,7 @@ router.post('/:swap_id/complete', validate({ ...schemas.atomicSwapIdParams, ...s
  * POST /api/atomic-swap/:swap_id/cancel
  * Cancels an ongoing swap
  */
-router.post('/:swap_id/cancel', validate({ ...schemas.atomicSwapIdParams, ...schemas.atomicSwapCancel }), (req: Request, res: Response) => {
+router.post('/:swap_id/cancel', validate({ ...schemas.atomicSwapIdParams, ...schemas.atomicSwapCancel }), async (req: Request, res: Response) => {
   try {
     const swap_id = (req.params.swap_id || '') as string;
     const { canceller_address } = req.body as Record<string, unknown>;
@@ -122,41 +125,12 @@ router.post('/:swap_id/cancel', validate({ ...schemas.atomicSwapIdParams, ...sch
       return;
     }
 
-    const swap = swapService.cancelSwap(swap_id, canceller_address);
+    const swap = await swapService.cancelSwap(swap_id, canceller_address);
     res.json({ ok: true, data: swap });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    res.status(400).json(problemJson(400, 'swap-error', msg));
-  }
-});
-
-/**
- * GET /api/atomic-swap/:swap_id
- * Gets the current state of a swap
- */
-router.get('/:swap_id', (req: Request, res: Response) => {
-  try {
-    const swap_id = (req.params.swap_id || '') as string;
-    const swap = swapService.getSwap(swap_id);
-    res.json({ ok: true, data: swap });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(404).json(problemJson(404, 'not-found', msg));
-  }
-});
-
-/**
- * GET /api/atomic-swap/participant/:address
- * Lists all swaps for a participant
- */
-router.get('/participant/:address', (req: Request, res: Response) => {
-  try {
-    const address = (req.params.address || '') as string;
-    const swaps = swapService.listSwapsForParticipant(address);
-    res.json({ ok: true, data: swaps, count: swaps.length });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    res.status(400).json(problemJson(400, 'error', msg));
+    const status = error instanceof AtomicSwapNotFoundError ? 404 : 400;
+    res.status(status).json(problemJson(status, 'swap-error', msg));
   }
 });
 
@@ -164,10 +138,44 @@ router.get('/participant/:address', (req: Request, res: Response) => {
  * GET /api/atomic-swap/stats
  * Gets swap statistics
  */
-router.get('/stats', (req: Request, res: Response) => {
+router.get('/stats', async (req: Request, res: Response) => {
   try {
-    const stats = swapService.getSwapStats();
+    const stats = await swapService.getSwapStats();
     res.json({ ok: true, data: stats });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    res.status(400).json(problemJson(400, 'error', msg));
+  }
+});
+
+/**
+ * GET /api/atomic-swap/:swap_id
+ * Gets the current state of a swap
+ */
+router.get('/:swap_id', async (req: Request, res: Response) => {
+  try {
+    const swap_id = (req.params.swap_id || '') as string;
+    const swap = await swapService.getSwap(swap_id);
+    res.json({ ok: true, data: swap });
+  } catch (error: unknown) {
+    if (error instanceof AtomicSwapNotFoundError) {
+      res.status(404).json(problemJson(404, 'not-found', error.message));
+      return;
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    res.status(500).json(problemJson(500, 'swap-lookup-failed', msg));
+  }
+});
+
+/**
+ * GET /api/atomic-swap/participant/:address
+ * Lists all swaps for a participant
+ */
+router.get('/participant/:address', async (req: Request, res: Response) => {
+  try {
+    const address = (req.params.address || '') as string;
+    const swaps = await swapService.listSwapsForParticipant(address);
+    res.json({ ok: true, data: swaps, count: swaps.length });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
     res.status(400).json(problemJson(400, 'error', msg));

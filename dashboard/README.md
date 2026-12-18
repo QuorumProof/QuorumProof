@@ -19,24 +19,17 @@ Before running the dashboard, copy `.env.example` (or create `.env.local`) and s
 | Variable | Required | Description |
 |---|---|---|
 | `VITE_WS_URL` | No | WebSocket endpoint (default: `ws://localhost:3000/ws`) |
-| `VITE_DASHBOARD_TOKEN` | **Yes** | Operator/admin token sent with every `subscribe_dashboard` message. The API server's `/ws` endpoint requires this token to be a valid operator credential. Without it the server closes the connection with code `4401` and the dashboard shows *"Not authorized"*. |
+| `VITE_API_URL` | No | API base URL used to request dashboard tokens (default: same origin) |
 
-#### Obtaining a token
+#### Authentication
 
-Generate a token with the API server's admin CLI or via your identity provider (see `api-server/README.md`). Treat it like a password — do not commit it to version control.
+The dashboard does **not** read an operator token from the build. Vite inlines every `VITE_*` variable into the public JavaScript bundle, so a secret set there is readable by anyone who loads the page (see #2123).
 
-```bash
-cp .env.example .env.local
-echo "VITE_DASHBOARD_TOKEN=<your-operator-token>" >> .env.local
-```
+Instead, the dashboard reads the signed-in administrator's access token from `sessionStorage` under the key `qp.dashboard.accessToken` (set by the sign-in flow), and exchanges it at `POST /api/dashboard/ws-token` for a token that lasts 60 seconds and is accepted only by the `subscribe_dashboard` WebSocket message. The request needs an MFA-verified admin session.
 
-#### Auth-rejection behaviour
+The API responds with close code `4401` when the admin is not signed in or the token is rejected, and the dashboard shows *"Not authorized"*. It does **not** retry automatically, since retrying with rejected credentials would just spam the server.
 
-If the server rejects the token (close code `4401`), the dashboard shows:
-
-> **Not authorized** — Authorization failed. Check that VITE_DASHBOARD_TOKEN is set correctly.
-
-It does **not** retry automatically, since retrying with a bad token would just spam the server.
+`npm run build` fails if the production bundle still contains the retired `VITE_DASHBOARD_TOKEN` name (`scripts/check-bundle-secrets.mjs`).
 
 ---
 
