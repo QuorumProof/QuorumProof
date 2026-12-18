@@ -10,11 +10,11 @@ const router = Router();
 router.use(requireAdmin);
 
 // GET /api/tracing/trace/:traceId - Get trace by ID
-router.get('/trace/:traceId', (req: Request, res: Response) => {
+router.get('/trace/:traceId', async (req: Request, res: Response) => {
   try {
     const traceId = String(req.params.traceId);
 
-    const trace = distributedTracer.getTrace(traceId);
+    const trace = await distributedTracer.loadTrace(traceId);
 
     if (trace.length === 0) {
       res.status(404).json({ error: 'Trace not found' });
@@ -37,12 +37,12 @@ router.get('/trace/:traceId', (req: Request, res: Response) => {
 });
 
 // GET /api/tracing/span/:traceId/:spanId - Get specific span
-router.get('/span/:traceId/:spanId', (req: Request, res: Response) => {
+router.get('/span/:traceId/:spanId', async (req: Request, res: Response) => {
   try {
     const traceId = String(req.params.traceId);
     const spanId = String(req.params.spanId);
 
-    const span = distributedTracer.getSpan(traceId, spanId);
+    const span = await distributedTracer.loadSpan(traceId, spanId);
 
     if (!span) {
       res.status(404).json({ error: 'Span not found' });
@@ -61,11 +61,11 @@ router.get('/span/:traceId/:spanId', (req: Request, res: Response) => {
 });
 
 // GET /api/tracing/jaeger/:traceId - Export trace in Jaeger format
-router.get('/jaeger/:traceId', (req: Request, res: Response) => {
+router.get('/jaeger/:traceId', async (req: Request, res: Response) => {
   try {
     const traceId = String(req.params.traceId);
 
-    const jaegerTrace = distributedTracer.exportToJaeger(traceId);
+    const jaegerTrace = await distributedTracer.exportToJaeger(traceId);
 
     if (!jaegerTrace.traceID) {
       res.status(404).json({ error: 'Trace not found' });

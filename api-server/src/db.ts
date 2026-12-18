@@ -75,6 +75,11 @@ export async function initPool(connectionString: string): Promise<PgPool> {
   return pool;
 }
 
+/** True once `initPool()` has run. Lets callers pick a fallback without throwing. */
+export function isPoolInitialised(): boolean {
+  return _pool !== null;
+}
+
 /**
  * Return the shared pool.  Throws if `initPool()` has not been called yet —
  * this is intentional: it catches wiring mistakes early rather than letting
