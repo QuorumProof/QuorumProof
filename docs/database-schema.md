@@ -317,6 +317,21 @@ erDiagram
         INTEGER min_age_days
         TIMESTAMPTZ created_at
     }
+    time_lock_puzzles {
+        TEXT puzzle_id PK
+        TEXT difficulty
+        TEXT challenge
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ expires_at
+        BOOLEAN solved
+        TEXT solution
+    }
+    time_lock_solutions {
+        TEXT puzzle_id PK
+        TEXT solution
+        INTEGER verification_time_ms
+        TIMESTAMPTZ submitted_at
+    }
     users {
         BIGSERIAL id PK
         TEXT user_id UK
@@ -359,6 +374,7 @@ erDiagram
     redemption_requests ||--o{ redemption_ledger : "redemption_request_id"
     reward_escrow ||--o{ redemption_requests : "reward_escrow_id"
     verification_services ||--o{ third_party_attestations : "service_id"
+    time_lock_puzzles ||--o{ time_lock_solutions : "puzzle_id"
     webhook_registrations ||--o{ webhook_deliveries : "webhook_id"
 ```
 
@@ -399,6 +415,8 @@ erDiagram
 | `tier_benefits` | 5 | 0 | `0007_credential_tiers.up.sql` |
 | `tier_progression_rules` | 7 | 0 | `0007_credential_tiering.up.sql` |
 | `tier_requirements` | 5 | 0 | `0007_credential_tiers.up.sql` |
+| `time_lock_puzzles` | 7 | 0 | `0012_time_lock_puzzles.up.sql` |
+| `time_lock_solutions` | 4 | 1 | `0012_time_lock_puzzles.up.sql` |
 | `users` | 6 | 0 | `0004_users.up.sql` |
 | `verification_services` | 5 | 0 | `0010_verification_services.up.sql` |
 | `webhook_deliveries` | 13 | 1 | `0006_webhooks.up.sql` |
@@ -413,6 +431,7 @@ erDiagram
 | `redemption_requests` | `redemption_ledger` | `redemption_request_id` | `id` |
 | `reward_escrow` | `redemption_requests` | `reward_escrow_id` | `id` |
 | `verification_services` | `third_party_attestations` | `service_id` | `id` |
+| `time_lock_puzzles` | `time_lock_solutions` | `puzzle_id` | `puzzle_id` |
 | `webhook_registrations` | `webhook_deliveries` | `webhook_id` | `id` |
 
 ## Migration notes

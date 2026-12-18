@@ -9,9 +9,20 @@
  * - Solving requires ~T sequential squarings (cannot be parallelized)
  * - Solution must be provided before accepting verification
  * - Computational cost scales with difficulty level
+ *
+ * Persistence (Issue #2128): puzzles and solutions are stored through a
+ * TimeLockPuzzleStore. With the shared Postgres pool initialised this is the
+ * `time_lock_*` tables, so a puzzle issued before a restart can still be
+ * solved and checked afterwards. Without a pool the in-memory store is used.
  */
 
 import { randomBytes, createHash } from 'crypto';
+import { tryGetPool } from '../db.js';
+import {
+  PgTimeLockPuzzleStore,
+  InMemoryTimeLockPuzzleStore,
+  type TimeLockPuzzleStore,
+} from '../stores/timeLockPuzzleStore.js';
 
 export type PuzzleDifficulty = 'low' | 'medium' | 'high';
 
@@ -31,9 +42,13 @@ export interface PuzzleSolution {
   verification_time_ms: number;
 }
 
+export interface TimeLockPuzzleServiceOptions {
+  store?: TimeLockPuzzleStore;
+}
+
 export class TimeLockPuzzleService {
-  private puzzles: Map<string, TimeLockPuzzle> = new Map();
-  private solutions: Map<string, PuzzleSolution> = new Map();
+  private readonly injectedStore?: TimeLockPuzzleStore;
+  private memoryFallback?: InMemoryTimeLockPuzzleStore;
 
   private readonly PUZZLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
   private readonly DIFFICULTY_ITERATIONS: Record<PuzzleDifficulty, number> = {
@@ -48,10 +63,27 @@ export class TimeLockPuzzleService {
     high: 20,
   };
 
+  constructor(options: TimeLockPuzzleServiceOptions = {}) {
+    this.injectedStore = options.store;
+  }
+
   /**
-   * Generates a new time-lock puzzle
+   * Resolved per call so a service created before initPool() still uses Postgres.
+   * Without a pool each instance gets its own in-memory store.
    */
-  generatePuzzle(difficulty: PuzzleDifficulty = 'medium'): TimeLockPuzzle {
+  private get store(): TimeLockPuzzleStore {
+    if (this.injectedStore) return this.injectedStore;
+    const pool = tryGetPool();
+    if (pool) return new PgTimeLockPuzzleStore(pool);
+    this.memoryFallback ??= new InMemoryTimeLockPuzzleStore();
+    return this.memoryFallback;
+  }
+
+  /**
+   * Generates a new time-lock puzzle. The puzzle is persisted before it is returned,
+   * so the caller never holds a puzzle the service could forget after a restart.
+   */
+  async generatePuzzle(difficulty: PuzzleDifficulty = 'medium'): Promise<TimeLockPuzzle> {
     const puzzleId = this.generatePuzzleId();
     const challenge = this.generateChallenge(difficulty);
     const now = new Date();
@@ -67,15 +99,17 @@ export class TimeLockPuzzleService {
       solution: null,
     };
 
-    this.puzzles.set(puzzleId, puzzle);
+    await this.store.insertPuzzle(puzzle);
     return puzzle;
   }
 
   /**
-   * Solves a time-lock puzzle by performing sequential squarings
+   * Solves a time-lock puzzle by performing sequential squarings.
+   * A solution is accepted once: the claim is atomic in the store, so a second
+   * submission is rejected even when two requests race.
    */
-  solvePuzzle(puzzleId: string): PuzzleSolution {
-    const puzzle = this.puzzles.get(puzzleId);
+  async solvePuzzle(puzzleId: string): Promise<PuzzleSolution> {
+    const puzzle = await this.store.getPuzzle(puzzleId);
     if (!puzzle) {
       throw new Error(`Puzzle ${puzzleId} not found`);
     }
@@ -103,24 +137,24 @@ export class TimeLockPuzzleService {
       );
     }
 
-    puzzle.solved = true;
-    puzzle.solution = solution;
-
     const solutionRecord: PuzzleSolution = {
       puzzle_id: puzzleId,
       solution,
       verification_time_ms: verificationTime,
     };
 
-    this.solutions.set(puzzleId, solutionRecord);
+    const claimed = await this.store.claimSolution(solutionRecord, new Date().toISOString());
+    if (!claimed) {
+      throw new Error(`Puzzle ${puzzleId} already solved`);
+    }
     return solutionRecord;
   }
 
   /**
    * Verifies that a solution is correct for a puzzle
    */
-  verifySolution(puzzleId: string, solution: string): boolean {
-    const puzzle = this.puzzles.get(puzzleId);
+  async verifySolution(puzzleId: string, solution: string): Promise<boolean> {
+    const puzzle = await this.store.getPuzzle(puzzleId);
     if (!puzzle) {
       return false;
     }
@@ -143,8 +177,8 @@ export class TimeLockPuzzleService {
   /**
    * Gets puzzle information
    */
-  getPuzzle(puzzleId: string): TimeLockPuzzle | null {
-    const puzzle = this.puzzles.get(puzzleId);
+  async getPuzzle(puzzleId: string): Promise<TimeLockPuzzle | null> {
+    const puzzle = await this.store.getPuzzle(puzzleId);
     if (!puzzle) {
       return null;
     }
@@ -160,8 +194,8 @@ export class TimeLockPuzzleService {
   /**
    * Gets puzzle solution information
    */
-  getSolution(puzzleId: string): PuzzleSolution | null {
-    return this.solutions.get(puzzleId) || null;
+  async getSolution(puzzleId: string): Promise<PuzzleSolution | null> {
+    return this.store.getSolution(puzzleId);
   }
 
   /**
@@ -174,26 +208,27 @@ export class TimeLockPuzzleService {
   /**
    * Gets puzzle statistics
    */
-  getPuzzleStats(): {
+  async getPuzzleStats(): Promise<{
     total_generated: number;
     total_solved: number;
     by_difficulty: Record<PuzzleDifficulty, { generated: number; solved: number }>;
-  } {
+  }> {
     const stats: Record<PuzzleDifficulty, { generated: number; solved: number }> = {
       low: { generated: 0, solved: 0 },
       medium: { generated: 0, solved: 0 },
       high: { generated: 0, solved: 0 },
     };
 
-    for (const puzzle of this.puzzles.values()) {
+    const summaries = await this.store.listSummaries();
+    for (const puzzle of summaries) {
       stats[puzzle.difficulty].generated++;
       if (puzzle.solved) {
         stats[puzzle.difficulty].solved++;
       }
     }
 
-    const totalGenerated = Array.from(this.puzzles.values()).length;
-    const totalSolved = Array.from(this.puzzles.values()).filter(p => p.solved).length;
+    const totalGenerated = summaries.length;
+    const totalSolved = summaries.filter(p => p.solved).length;
 
     return {
       total_generated: totalGenerated,
@@ -236,18 +271,7 @@ export class TimeLockPuzzleService {
   /**
    * Cleans up expired puzzles (call periodically)
    */
-  cleanupExpiredPuzzles(): number {
-    let cleaned = 0;
-    const now = new Date();
-
-    for (const [puzzleId, puzzle] of this.puzzles.entries()) {
-      if (new Date(puzzle.expires_at) < now) {
-        this.puzzles.delete(puzzleId);
-        this.solutions.delete(puzzleId);
-        cleaned++;
-      }
-    }
-
-    return cleaned;
+  async cleanupExpiredPuzzles(): Promise<number> {
+    return this.store.deleteExpired(new Date().toISOString());
   }
 }
