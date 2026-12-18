@@ -34,11 +34,9 @@ impl Fr {
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
-        let scalar = Scalar::from_bytes(bytes);
-        if scalar.is_some().into() {
-            Ok(Fr(scalar.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Scalar::from_bytes(bytes).into_option() {
+            Some(scalar) => Ok(Fr(scalar)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -74,11 +72,9 @@ impl Fr {
     }
 
     pub fn invert(&self) -> BbsResult<Fr> {
-        let inv = self.0.invert();
-        if inv.is_some().into() {
-            Ok(Fr(inv.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match self.0.invert().into_option() {
+            Some(inv) => Ok(Fr(inv)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -140,11 +136,9 @@ impl G1 {
     }
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
-        let point = G1Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G1(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG1Point)
+        match G1Affine::from_compressed(bytes).into_option() {
+            Some(point) => Ok(G1(point)),
+            None => Err(BbsError::InvalidG1Point),
         }
     }
 
@@ -195,11 +189,9 @@ impl G2 {
     }
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
-        let point = G2Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G2(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG2Point)
+        match G2Affine::from_compressed(bytes).into_option() {
+            Some(point) => Ok(G2(point)),
+            None => Err(BbsError::InvalidG2Point),
         }
     }
 
@@ -388,5 +380,33 @@ mod tests {
         let g1 = G1::generator();
         let a = Fr::one();
         assert!(msm_g1(&vec![g1], &vec![a, a]).is_err());
+    }
+
+    #[test]
+    fn test_from_bytes_all_ff_and_all_zero_never_panic() {
+        // Fr: all-0xFF is >= modulus (rejected), all-zero is the zero scalar.
+        assert!(Fr::from_bytes(&[0xFFu8; 32]).is_err());
+        assert!(Fr::from_bytes(&[0x00u8; 32]).is_ok());
+
+        // G1: arbitrary bytes must either parse or error, never panic.
+        let _ = G1::from_bytes(&[0xFFu8; 48]);
+        let _ = G1::from_bytes(&[0x00u8; 48]);
+
+        // G2: same for 96-byte inputs.
+        let _ = G2::from_bytes(&[0xFFu8; 96]);
+        let _ = G2::from_bytes(&[0x00u8; 96]);
+    }
+
+    #[test]
+    fn test_fr_invert_zero_is_error_and_pow_handles_edges() {
+        assert!(Fr::zero().invert().is_err());
+        assert_eq!(Fr::one().invert().unwrap(), Fr::one());
+
+        // pow with exponent 0 yields one, even for zero base.
+        assert_eq!(Fr::zero().pow(0), Fr::one());
+        assert_eq!(Fr::zero().pow(1), Fr::zero());
+        assert_eq!(Fr::from_u64(2).pow(10), Fr::from_u64(1024));
+        // Large exponent must not overflow/panic.
+        let _ = Fr::from_u64(3).pow(u64::MAX);
     }
 }

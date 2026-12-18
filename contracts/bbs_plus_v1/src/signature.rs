@@ -84,7 +84,7 @@ impl VerifyingKey {
     /// same generators, so any verifier can regenerate them independently
     /// from public information -- no generator transport/storage needed.
     pub fn derive(public_key: G2, context_id: &[u8], message_count: u32) -> BbsResult<Self> {
-        if message_count > crate::MAX_MESSAGES_PER_CREDENTIAL {
+        if message_count == 0 || message_count > crate::MAX_MESSAGES_PER_CREDENTIAL {
             return Err(BbsError::InvalidMessageCount);
         }
         let q1 = G1::hash_to_curve(context_id, DST_BLINDING_Q1);
@@ -133,7 +133,16 @@ impl VerifyingKey {
         let q1 = G1::from_bytes(&q1_bytes)?;
         offset += 48;
 
-        let mut message_generators = Vec::new();
+        let remaining = bytes.len() - offset;
+        if remaining % 48 != 0 {
+            return Err(BbsError::DeserializationError);
+        }
+        let generator_count = remaining / 48;
+        if generator_count == 0 || generator_count > crate::MAX_MESSAGES_PER_CREDENTIAL as usize {
+            return Err(BbsError::InvalidMessageCount);
+        }
+
+        let mut message_generators = Vec::with_capacity(generator_count);
         while offset + 48 <= bytes.len() {
             let mut g_bytes = [0u8; 48];
             g_bytes.copy_from_slice(&bytes[offset..offset + 48]);
@@ -170,6 +179,9 @@ impl Signature {
         let mut a_bytes = [0u8; 48];
         a_bytes.copy_from_slice(&bytes[0..48]);
         let a = G1::from_bytes(&a_bytes)?;
+        if a.is_identity() {
+            return Err(BbsError::DeserializationError);
+        }
 
         let mut e_bytes = [0u8; 32];
         e_bytes.copy_from_slice(&bytes[48..80]);
@@ -212,6 +224,12 @@ impl BbsSignature {
         e: &Fr,
         s: &Fr,
     ) -> BbsResult<Signature> {
+        if messages.len() != verifying_key.message_generators.len() {
+            return Err(BbsError::InvalidMessageCount);
+        }
+        if verifying_key.message_generators.is_empty() {
+            return Err(BbsError::InvalidMessageCount);
+        }
         let b = compute_b(verifying_key, messages, s)?;
         let denom = e.add(&signing_key.sk);
         // denom == 0 iff e == -sk, i.e. astronomically unlikely for random e
@@ -219,6 +237,9 @@ impl BbsSignature {
         // ordinary invalid-input case the caller can retry.
         let inv = denom.invert()?;
         let a = b.mul(&inv);
+        if a.is_identity() {
+            return Err(BbsError::InvalidScalar);
+        }
         Ok(Signature {
             a,
             e: *e,
@@ -261,12 +282,24 @@ impl BbsSignature {
         if messages.len() != verifying_key.message_generators.len() {
             return Err(BbsError::InvalidMessageCount);
         }
+        if verifying_key.message_generators.is_empty() {
+            return Err(BbsError::InvalidMessageCount);
+        }
+        if verifying_key.w.is_identity() {
+            return Ok(false);
+        }
         if signature.a.is_identity() {
             return Ok(false);
         }
 
         let b = compute_b(verifying_key, messages, &signature.s)?;
+        if b.is_identity() {
+            return Ok(false);
+        }
         let w_plus_e_bp2 = verifying_key.w.add(&G2::generator().mul(&signature.e));
+        if w_plus_e_bp2.is_identity() {
+            return Ok(false);
+        }
 
         let lhs = crate::primitives::pairing(&signature.a, &w_plus_e_bp2);
         let rhs = crate::primitives::pairing(&b, &G2::generator());
@@ -440,5 +473,84 @@ mod tests {
         let vk = VerifyingKey::derive(sk.public_key(), b"acc-ctx", 0).unwrap();
         let sig = BbsSignature::sign(&mut r, &sk, &vk, &[]).unwrap();
         assert!(BbsSignature::verify(&vk, &[], &sig).unwrap());
+    }
+
+    #[test]
+    fn test_derive_rejects_zero_and_oversized_message_counts() {
+        let sk = SigningKey::generate(&mut rng());
+        assert!(matches!(
+            VerifyingKey::derive(sk.public_key(), b"ctx", 0),
+            Err(BbsError::InvalidMessageCount)
+        ));
+        assert!(matches!(
+            VerifyingKey::derive(
+                sk.public_key(),
+                b"ctx",
+                crate::MAX_MESSAGES_PER_CREDENTIAL + 1
+            ),
+            Err(BbsError::InvalidMessageCount)
+        ));
+    }
+
+    #[test]
+    fn test_verifying_key_from_bytes_rejects_malformed_lengths() {
+        // Truncated input.
+        assert!(VerifyingKey::from_bytes(&[0u8; 10]).is_err());
+        // Header only, no generators.
+        assert!(matches!(
+            VerifyingKey::from_bytes(&[0u8; 96 + 48]),
+            Err(BbsError::InvalidMessageCount)
+        ));
+        // Trailing bytes that are not a whole generator.
+        assert!(matches!(
+            VerifyingKey::from_bytes(&[0u8; 96 + 48 + 47]),
+            Err(BbsError::DeserializationError)
+        ));
+    }
+
+    #[test]
+    fn test_sign_and_verify_reject_mismatched_message_counts() {
+        let mut r = rng();
+        let sk = SigningKey::generate(&mut r);
+        let vk = VerifyingKey::derive(sk.public_key(), b"ctx", 2).unwrap();
+        let messages = vec![Fr::from_u64(1)];
+
+        assert!(matches!(
+            BbsSignature::sign(&mut r, &sk, &vk, &messages),
+            Err(BbsError::InvalidMessageCount)
+        ));
+        let sig = Signature {
+            a: G1::generator(),
+            e: Fr::one(),
+            s: Fr::one(),
+        };
+        assert!(matches!(
+            BbsSignature::verify(&vk, &messages, &sig),
+            Err(BbsError::InvalidMessageCount)
+        ));
+    }
+
+    #[test]
+    fn test_sign_with_exponent_rejects_zero_denominator() {
+        let mut r = rng();
+        let sk = SigningKey::generate(&mut r);
+        let vk = VerifyingKey::derive(sk.public_key(), b"ctx", 1).unwrap();
+        let messages = vec![Fr::from_u64(1)];
+        // e = -sk makes the denominator zero.
+        let e = sk.scalar().neg();
+        let s = Fr::one();
+        assert!(matches!(
+            BbsSignature::sign_with_exponent(&sk, &vk, &messages, &e, &s),
+            Err(BbsError::InvalidScalar)
+        ));
+    }
+
+    #[test]
+    fn test_signature_from_bytes_rejects_identity_a() {
+        let mut bytes = [0u8; 112];
+        bytes[0..48].copy_from_slice(&G1::identity().to_bytes());
+        bytes[48..80].copy_from_slice(&Fr::one().to_bytes());
+        bytes[80..112].copy_from_slice(&Fr::one().to_bytes());
+        assert!(Signature::from_bytes(&bytes).is_err());
     }
 }

@@ -22,6 +22,8 @@ pub enum BbsError {
     RevocationCheckFailed,
     CurveArithmeticError,
     ProofCompositionError,
+    InvalidInput,
+    OutOfRange,
 }
 
 impl fmt::Display for BbsError {
@@ -46,6 +48,8 @@ impl fmt::Display for BbsError {
             BbsError::RevocationCheckFailed => write!(f, "Revocation check failed"),
             BbsError::CurveArithmeticError => write!(f, "Curve arithmetic error"),
             BbsError::ProofCompositionError => write!(f, "Proof composition error"),
+            BbsError::InvalidInput => write!(f, "Invalid input"),
+            BbsError::OutOfRange => write!(f, "Value out of range"),
         }
     }
 }

@@ -281,6 +281,13 @@ impl BbsPresentation {
 
         let l = messages.len() as u32;
         let hidden_indices: Vec<u32> = (0..l).filter(|i| !revealed_indices.contains(i)).collect();
+        // Guard against duplicate revealed indices: they would otherwise be
+        // counted as revealed while also being excluded from `hidden_indices`,
+        // producing a proof whose revealed/hidden sets do not partition the
+        // message vector.
+        if revealed_indices.len() as u32 != l - hidden_indices.len() as u32 {
+            return Err(BbsError::InvalidProofStructure);
+        }
 
         let rnd = sample_randomness(rng, &hidden_indices);
 
@@ -297,8 +304,14 @@ impl BbsPresentation {
         // T2 = D*r3~ + Q1*s~ + sum(H_j * m~_j) over hidden j
         let mut t2 = d.mul(&rnd.r3_tilde).add(&vk.q1.mul(&rnd.s_tilde));
         for &idx in &hidden_indices {
-            let h_j = &vk.message_generators[idx as usize];
-            let m_tilde_j = rnd.hidden_tildes.get(&idx).expect("sampled above");
+            let h_j = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let m_tilde_j = rnd
+                .hidden_tildes
+                .get(&idx)
+                .ok_or(BbsError::InvalidProofStructure)?;
             t2 = t2.add(&h_j.mul(m_tilde_j));
         }
 
@@ -325,8 +338,14 @@ impl BbsPresentation {
 
         let mut hidden_message_hats = BTreeMap::new();
         for &idx in &hidden_indices {
-            let m_tilde_j = rnd.hidden_tildes.get(&idx).expect("sampled above");
-            let m_hat_j = m_tilde_j.add(&messages[idx as usize].mul(&challenge));
+            let m_tilde_j = rnd
+                .hidden_tildes
+                .get(&idx)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let msg = messages
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let m_hat_j = m_tilde_j.add(&msg.mul(&challenge));
             hidden_message_hats.insert(idx, m_hat_j);
         }
 
@@ -398,7 +417,11 @@ impl BbsPresentation {
         // Bv = P1 + sum(H_i * revealed_i)
         let mut bv = base_generator();
         for (&idx, val) in &proof.revealed_messages {
-            bv = bv.add(&vk.message_generators[idx as usize].mul(val));
+            let h_i = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            bv = bv.add(&h_i.mul(val));
         }
 
         // T2' = Bv*c + D*r3^ + Q1*s^ + sum(H_j * m^_j) over hidden j
@@ -407,7 +430,11 @@ impl BbsPresentation {
             .add(&proof.d.mul(&proof.r3_hat))
             .add(&vk.q1.mul(&proof.s_hat));
         for (&idx, m_hat) in &proof.hidden_message_hats {
-            t2 = t2.add(&vk.message_generators[idx as usize].mul(m_hat));
+            let h_j = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            t2 = t2.add(&h_j.mul(m_hat));
         }
 
         let expected_challenge = compute_challenge(
@@ -620,5 +647,73 @@ mod tests {
         let result =
             BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[5], b"nonce");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_duplicate_reveal_indices_rejected() {
+        let (sk, vk) = setup(2);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1), Fr::from_u64(2)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+
+        let result =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0, 0], b"nonce");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_message_count_mismatch_rejected() {
+        let (sk, vk) = setup(2);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+
+        let result =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_from_bytes_rejects_short_and_malformed_inputs() {
+        // Empty and truncated inputs must return Err, never panic.
+        assert!(PresentationProof::from_bytes(&[]).is_err());
+        assert!(PresentationProof::from_bytes(&[0u8; 311]).is_err());
+        assert!(PresentationProof::from_bytes(&[0u8; 312]).is_err());
+
+        // A huge declared map count must be rejected without iterating.
+        let mut bytes = vec![0u8; 304];
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(PresentationProof::from_bytes(&bytes).is_err());
+
+        // A count that exceeds the remaining buffer must be rejected.
+        let mut bytes = vec![0u8; 304];
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(PresentationProof::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_verify_rejects_out_of_range_indices_without_panicking() {
+        let (_, vk) = setup(2);
+        let mut proof = PresentationProof {
+            a_bar: G1::generator(),
+            b_bar: G1::generator(),
+            d: G1::generator(),
+            e_hat: Fr::one(),
+            r1_hat: Fr::one(),
+            r3_hat: Fr::one(),
+            s_hat: Fr::one(),
+            hidden_message_hats: BTreeMap::new(),
+            revealed_messages: RevealedSet::new(),
+            challenge: Fr::one(),
+        };
+        proof.revealed_messages.insert(99, Fr::one());
+        assert!(!BbsPresentation::verify_presentation(&vk, &proof, b"nonce").unwrap());
+
+        let mut proof2 = proof.clone();
+        proof2.revealed_messages.clear();
+        proof2.hidden_message_hats.insert(99, Fr::one());
+        assert!(!BbsPresentation::verify_presentation(&vk, &proof2, b"nonce").unwrap());
     }
 }
