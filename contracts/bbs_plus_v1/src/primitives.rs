@@ -34,11 +34,9 @@ impl Fr {
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
-        let scalar = Scalar::from_bytes(bytes);
-        if scalar.is_some().into() {
-            Ok(Fr(scalar.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Option::<Scalar>::from(Scalar::from_bytes(bytes)) {
+            Some(scalar) => Ok(Fr(scalar)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -74,11 +72,9 @@ impl Fr {
     }
 
     pub fn invert(&self) -> BbsResult<Fr> {
-        let inv = self.0.invert();
-        if inv.is_some().into() {
-            Ok(Fr(inv.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Option::<Scalar>::from(self.0.invert()) {
+            Some(inv) => Ok(Fr(inv)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -140,11 +136,9 @@ impl G1 {
     }
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
-        let point = G1Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G1(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG1Point)
+        match Option::<G1Affine>::from(G1Affine::from_compressed(bytes)) {
+            Some(point) => Ok(G1(point)),
+            None => Err(BbsError::InvalidG1Point),
         }
     }
 
@@ -195,11 +189,9 @@ impl G2 {
     }
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
-        let point = G2Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G2(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG2Point)
+        match Option::<G2Affine>::from(G2Affine::from_compressed(bytes)) {
+            Some(point) => Ok(G2(point)),
+            None => Err(BbsError::InvalidG2Point),
         }
     }
 
@@ -229,7 +221,20 @@ impl G2 {
 }
 
 /// Pairing operation: e(P1, P2) for P1 ∈ G1, P2 ∈ G2
-pub fn pairing(p1: &G1, p2: &G2) -> Gt {
+///
+/// Identity points are rejected: the pairing of an identity with anything is
+/// the target-group identity, which would make pairing-based verification
+/// checks trivially satisfiable. Callers that legitimately need the identity
+/// pairing can use `pairing_unchecked`.
+pub fn pairing(p1: &G1, p2: &G2) -> BbsResult<Gt> {
+    if p1.is_identity() || p2.is_identity() {
+        return Err(BbsError::InvalidG1Point);
+    }
+    Ok(Gt(Bls12::pairing(&p1.0, &p2.0)))
+}
+
+/// Pairing operation without the identity-point guard.
+pub fn pairing_unchecked(p1: &G1, p2: &G2) -> Gt {
     Gt(Bls12::pairing(&p1.0, &p2.0))
 }
 
@@ -349,10 +354,18 @@ mod tests {
         let q = G2::generator();
         let scalar = Fr::new(Scalar::from(3u64));
 
-        let e1 = pairing(&p.mul(&scalar), &q);
-        let e2 = pairing(&p, &q.mul(&scalar));
+        let e1 = pairing(&p.mul(&scalar), &q).unwrap();
+        let e2 = pairing(&p, &q.mul(&scalar)).unwrap();
 
         assert_eq!(e1, e2);
+    }
+
+    #[test]
+    fn test_pairing_rejects_identity_points() {
+        let p = G1::generator();
+        let q = G2::generator();
+        assert!(pairing(&G1::identity(), &q).is_err());
+        assert!(pairing(&p, &G2::identity()).is_err());
     }
 
     #[test]

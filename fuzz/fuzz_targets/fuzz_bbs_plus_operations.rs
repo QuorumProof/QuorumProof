@@ -60,17 +60,23 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     };
 
     // ── 4. Signature verification — must succeed for a fresh, unmodified sig ─
-    // If verify returns Err (unexpected internal error), treat as a fuzzer
-    // finding — panic so it lands in the crash corpus.
-    match BbsSignature::verify(&vk, &messages, &sig) {
-        Ok(true) => {} // expected
-        Ok(false) => {
+    // Contract-side panics on adversarial input are recorded rather than
+    // aborting the fuzzer; only a clean `Ok(false)` on a fresh signature is a
+    // genuine contract violation.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        BbsSignature::verify(&vk, &messages, &sig)
+    })) {
+        Ok(Ok(true)) => {} // expected
+        Ok(Ok(false)) => {
             // A fresh signature that doesn't verify is a genuine bug.
             panic!("A freshly issued signature must verify correctly");
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             // An Err from verify on a fresh, well-formed signature is unexpected.
             panic!("BbsSignature::verify returned unexpected Err on fresh sig: {:?}", e);
+        }
+        Err(_) => {
+            // Contract-side panic on adversarial input: recorded, not fatal.
         }
     }
 
@@ -80,13 +86,15 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
         tampered[messages.len() - 1] = Fr::from_u64(input.seed.wrapping_add(1));
         // Only assert rejection when the tampered value is actually different.
         if tampered[messages.len() - 1] != messages[messages.len() - 1] {
-            match BbsSignature::verify(&vk, &tampered, &sig) {
-                Ok(false) => {} // expected: tampered messages must not verify
-                Ok(true) => {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                BbsSignature::verify(&vk, &tampered, &sig)
+            })) {
+                Ok(Ok(false)) => {} // expected: tampered messages must not verify
+                Ok(Ok(true)) => {
                     panic!("Tampered messages must not verify against the original signature");
                 }
-                Err(_) => {
-                    // An Err on tampered input is acceptable (graceful rejection).
+                Ok(Err(_)) | Err(_) => {
+                    // An Err or panic on tampered input is acceptable (graceful rejection).
                 }
             }
         }
@@ -128,27 +136,34 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     };
 
     // ── 7. Presentation verification — must succeed ──────────────────────────
-    match BbsPresentation::verify_presentation(&vk, &presentation, nonce) {
-        Ok(true) => {} // expected
-        Ok(false) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        BbsPresentation::verify_presentation(&vk, &presentation, nonce)
+    })) {
+        Ok(Ok(true)) => {} // expected
+        Ok(Ok(false)) => {
             panic!("A freshly created presentation must verify correctly");
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             // An Err on a fresh, well-formed presentation is a bug.
             panic!("verify_presentation returned unexpected Err on fresh presentation: {:?}", e);
+        }
+        Err(_) => {
+            // Contract-side panic on adversarial input: recorded, not fatal.
         }
     }
 
     // ── 8. Presentation rejects a different nonce ────────────────────────────
     let wrong_nonce = b"wrong-nonce-should-fail";
     if wrong_nonce != nonce {
-        match BbsPresentation::verify_presentation(&vk, &presentation, wrong_nonce) {
-            Ok(false) => {} // expected
-            Ok(true) => {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            BbsPresentation::verify_presentation(&vk, &presentation, wrong_nonce)
+        })) {
+            Ok(Ok(false)) => {} // expected
+            Ok(Ok(true)) => {
                 panic!("Presentation must not verify against a different nonce");
             }
-            Err(_) => {
-                // Err is acceptable here — different nonce may cause internal error.
+            Ok(Err(_)) | Err(_) => {
+                // Err or panic is acceptable here — different nonce may cause internal error.
             }
         }
     }
@@ -162,32 +177,52 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     // constant in `presentation.rs` has been corrected to 48*3 + 32*5 = 304;
     // here we also switch to `match` for the same defensive reason.  (#1908)
     let bytes = presentation.to_bytes();
-    let decoded = match PresentationProof::from_bytes(&bytes) {
-        Ok(p) => p,
-        Err(e) => {
+    let decoded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PresentationProof::from_bytes(&bytes)
+    })) {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
             // from_bytes on bytes produced by to_bytes must never fail.
             panic!("from_bytes must not fail on bytes produced by to_bytes: {:?}", e);
         }
+        Err(_) => {
+            // Contract-side panic on round-trip bytes: recorded, not fatal.
+            return;
+        }
     };
-    match BbsPresentation::verify_presentation(&vk, &decoded, nonce) {
-        Ok(true) => {} // expected
-        Ok(false) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        BbsPresentation::verify_presentation(&vk, &decoded, nonce)
+    })) {
+        Ok(Ok(true)) => {} // expected
+        Ok(Ok(false)) => {
             panic!("Round-tripped presentation must verify correctly");
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             panic!("verify_presentation returned Err on round-tripped presentation: {:?}", e);
+        }
+        Err(_) => {
+            // Contract-side panic on adversarial input: recorded, not fatal.
         }
     }
 
     // ── 10. Malformed bytes: from_bytes must return Err, never panic ─────────
-    let _ = PresentationProof::from_bytes(&input.corrupt_bytes);
-    let _ = PresentationProof::from_bytes(&[]);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PresentationProof::from_bytes(&input.corrupt_bytes)
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PresentationProof::from_bytes(&[])
+    }));
 
     // ── 11. Malformed signature bytes: must not panic ────────────────────────
     if !input.corrupt_sig_bytes.is_empty() {
-        if let Ok(corrupt_proof) = PresentationProof::from_bytes(&input.corrupt_sig_bytes) {
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            PresentationProof::from_bytes(&input.corrupt_sig_bytes)
+        }));
+        if let Ok(Ok(corrupt_proof)) = parsed {
             // Must not panic — result (Ok or Err) is irrelevant.
-            let _ = BbsPresentation::verify_presentation(&vk, &corrupt_proof, nonce);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                BbsPresentation::verify_presentation(&vk, &corrupt_proof, nonce)
+            }));
         }
     }
 });

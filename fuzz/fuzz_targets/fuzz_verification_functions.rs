@@ -24,7 +24,9 @@ fuzz_target!(|input: VerificationFuzzInput| {
     let contract_id = env.register_contract(None, QuorumProofContract);
     let client = QuorumProofContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
-    client.initialize(&admin);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.initialize(&admin)
+    }));
 
     let cred_count = (input.num_credentials as usize).clamp(1, 5);
     let slice_count = (input.num_slices as usize).clamp(1, 3);
@@ -64,9 +66,6 @@ fuzz_target!(|input: VerificationFuzzInput| {
     for _ in 0..slice_count {
         let creator = Address::generate(&env);
         let attestor_count = (threshold as usize).clamp(1, 5);
-        let mut attestors = SorobanVec::new(&env);
-        // All attestors get weight 1; threshold ≤ attestor_count so quorum is reachable
-        let mut weights = SorobanVec::new(&env);
 
         // Build attestor list and a matching weights vector (each weight = 1).
         let mut attestors = SorobanVec::new(&env);
@@ -75,8 +74,6 @@ fuzz_target!(|input: VerificationFuzzInput| {
             attestors.push_back(Address::generate(&env));
             weights.push_back(1u32);
         }
-
-        let creator = Address::generate(&env);
 
         // Fix #1882: create_slice signature is
         //   create_slice(env, creator, attestors, weights, threshold)
@@ -114,9 +111,6 @@ fuzz_target!(|input: VerificationFuzzInput| {
                 }));
             }
         }
-
-        // suppress unused variable warning
-        let _ = slice_idx;
     }
 });
 

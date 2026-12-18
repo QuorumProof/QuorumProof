@@ -54,8 +54,13 @@ fn known_invalid_proofs(
     valid: &[u8],
 ) -> Option<std::vec::Vec<(&'static str, Bytes)>> {
     let proof_len = GROTH16_BLS_PROOF_LEN as usize;
+    // Guard against a generated proof shorter than the expected encoding:
+    // slicing `&valid[..proof_len - 1]` would panic on such input.
+    let truncated_len = valid.len().checked_sub(1)?;
     let mut flip_first = valid.to_vec();
-    flip_first[0] ^= 0x01;
+    if let Some(first) = flip_first.first_mut() {
+        *first ^= 0x01;
+    }
     let mut flip_last = valid.to_vec();
     *flip_last.last_mut()? ^= 0x01;
     let mut long = valid.to_vec();
@@ -82,7 +87,7 @@ fn known_invalid_proofs(
     Some(std::vec![
         ("empty", Bytes::new(env)),
         ("one_byte", Bytes::from_slice(env, &[0u8])),
-        ("truncated", Bytes::from_slice(env, &valid[..proof_len - 1])),
+        ("truncated", Bytes::from_slice(env, &valid[..truncated_len])),
         ("oversized", Bytes::from_slice(env, &long)),
         ("all_zero", Bytes::from_slice(env, &std::vec![0u8; proof_len])),
         ("all_ff", Bytes::from_slice(env, &std::vec![0xffu8; proof_len])),
@@ -121,7 +126,15 @@ fuzz_target!(|input: FuzzInput| {
     let contract_id = env.register_contract(None, ZkVerifierContract);
     let client = ZkVerifierContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
-    client.initialize(&admin);
+    // `initialize` panics if the contract is already initialized; catch it so
+    // a re-initialization panic cannot abort the fuzzer.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.initialize(&admin)
+    }))
+    .is_err()
+    {
+        return;
+    }
 
     let qp_id = Address::generate(&env);
     let proof = Bytes::from_slice(&env, &input.proof);

@@ -58,6 +58,44 @@ Crash inputs are written to `fuzz/artifacts/<target>/` automatically by
 libFuzzer.  Commit any non-trivial reproducer to `fuzz/corpus/<target>/` so
 it is exercised on all future runs.
 
+## Triaging a nightly crash
+
+Nightly findings (e.g. #2103–#2106) arrive as issues opened by the
+`fuzz-nightly` job, each linking to the Actions run that produced the crash.
+Triage them as follows:
+
+1. **Download the crash artifact.** Open the linked Actions run, scroll to the
+   `Artifacts` section, and download `fuzz-crashes-<target>`. Unzip it — it
+   contains the exact input that triggered the crash (typically named
+   `crash-<hash>`).
+2. **Reproduce locally.** Pass the artifact path to the target:
+
+   ```bash
+   cd fuzz
+   cargo +nightly fuzz run <target> path/to/crash-<hash>
+   ```
+
+   Confirm the crash reproduces deterministically before investigating.
+3. **Classify the failure.** Read the panic/abort message carefully:
+   - **Genuine contract panic** — the panic originates inside the contract
+     code under test (e.g. an arithmetic overflow, out-of-bounds slice index,
+     or an explicit `panic!`/`unwrap()` in a verification path). This is a
+     real bug: fix the contract, not the fuzz target.
+   - **Fuzz-target assertion failure** — the panic comes from the harness
+     itself (e.g. an `assert!` in `fuzz/fuzz_targets/<target>.rs` that
+     assumes a precondition the fuzzer is free to violate, or a malformed
+     input that the target should have rejected gracefully). Fix the harness
+     to handle the input without panicking.
+4. **Add a regression seed.** Once fixed, copy the reproducer into the
+   target's corpus so every future run exercises it:
+
+   ```bash
+   cp path/to/crash-<hash> fuzz/corpus/<target>/
+   ```
+
+   Commit the seed alongside the fix and reference the issue number in the
+   commit message.
+
 ## Adding a new target
 
 1. Add a new file in `fuzz/fuzz_targets/`.
