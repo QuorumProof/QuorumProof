@@ -15,6 +15,7 @@ mod contract {
     pub enum ContractError {
         CredentialNotFound = 1,
         InvalidInput = 2,
+        Overflow = 3,
     }
 
     #[contracttype]
@@ -49,8 +50,8 @@ mod contract {
             expires_at: Option<u64>,
             _nonce: u64,
         ) -> Result<u64, ContractError> {
-            // Validate inputs
-            if metadata_hash.is_empty() {
+            // Validate inputs before any storage write
+            if metadata_hash.is_empty() || credential_type == 0 {
                 return Err(ContractError::InvalidInput);
             }
 
@@ -59,10 +60,9 @@ mod contract {
                 .storage()
                 .persistent()
                 .get(&DataKey::CredentialCount)
-                .unwrap_or(Ok(0))
                 .unwrap_or(0);
 
-            let id = count + 1;
+            let id = count.checked_add(1).ok_or(ContractError::Overflow)?;
 
             // Create credential
             let credential = Credential {
@@ -72,10 +72,7 @@ mod contract {
                 credential_type,
                 metadata_hash,
                 revoked: false,
-                suspended: false,
-                status: CredentialStatus::Valid,
                 expires_at,
-                version: 1,
             };
 
             // Store credential
@@ -110,6 +107,11 @@ fuzz_target!(|data: &[u8]| {
     let issuer = Address::generate(&env);
     let subject = Address::generate(&env);
     let credential_type = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+
+    // Skip invalid credential type (must be non-zero)
+    if credential_type == 0 {
+        return;
+    }
     let expires_at = if data[4] > 128 {
         Some(u64::from_le_bytes([
             data[5], data[6], data[7], data[8], data[9], data[10], data[11], data[12],

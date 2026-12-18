@@ -118,27 +118,55 @@ impl VerifyingKey {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> BbsResult<Self> {
-        if bytes.len() < 96 + 48 {
+        let header_len = 96usize
+            .checked_add(48)
+            .ok_or(BbsError::DeserializationError)?;
+        if bytes.len() < header_len {
             return Err(BbsError::DeserializationError);
         }
-        let mut offset = 0;
+        let remaining = bytes.len() - header_len;
+        if remaining % 48 != 0 {
+            return Err(BbsError::DeserializationError);
+        }
+        let mut offset = 0usize;
 
+        let w_end = offset
+            .checked_add(96)
+            .ok_or(BbsError::DeserializationError)?;
         let mut w_bytes = [0u8; 96];
-        w_bytes.copy_from_slice(&bytes[offset..offset + 96]);
+        w_bytes.copy_from_slice(
+            bytes
+                .get(offset..w_end)
+                .ok_or(BbsError::DeserializationError)?,
+        );
         let w = G2::from_bytes(&w_bytes)?;
-        offset += 96;
+        offset = w_end;
 
+        let q1_end = offset
+            .checked_add(48)
+            .ok_or(BbsError::DeserializationError)?;
         let mut q1_bytes = [0u8; 48];
-        q1_bytes.copy_from_slice(&bytes[offset..offset + 48]);
+        q1_bytes.copy_from_slice(
+            bytes
+                .get(offset..q1_end)
+                .ok_or(BbsError::DeserializationError)?,
+        );
         let q1 = G1::from_bytes(&q1_bytes)?;
-        offset += 48;
+        offset = q1_end;
 
         let mut message_generators = Vec::new();
-        while offset + 48 <= bytes.len() {
+        while offset < bytes.len() {
+            let g_end = offset
+                .checked_add(48)
+                .ok_or(BbsError::DeserializationError)?;
             let mut g_bytes = [0u8; 48];
-            g_bytes.copy_from_slice(&bytes[offset..offset + 48]);
+            g_bytes.copy_from_slice(
+                bytes
+                    .get(offset..g_end)
+                    .ok_or(BbsError::DeserializationError)?,
+            );
             message_generators.push(G1::from_bytes(&g_bytes)?);
-            offset += 48;
+            offset = g_end;
         }
 
         Ok(VerifyingKey {
@@ -168,15 +196,27 @@ impl Signature {
 
     pub fn from_bytes(bytes: &[u8; 112]) -> BbsResult<Self> {
         let mut a_bytes = [0u8; 48];
-        a_bytes.copy_from_slice(&bytes[0..48]);
+        a_bytes.copy_from_slice(
+            bytes
+                .get(0..48)
+                .ok_or(BbsError::DeserializationError)?,
+        );
         let a = G1::from_bytes(&a_bytes)?;
 
         let mut e_bytes = [0u8; 32];
-        e_bytes.copy_from_slice(&bytes[48..80]);
+        e_bytes.copy_from_slice(
+            bytes
+                .get(48..80)
+                .ok_or(BbsError::DeserializationError)?,
+        );
         let e = Fr::from_bytes(&e_bytes)?;
 
         let mut s_bytes = [0u8; 32];
-        s_bytes.copy_from_slice(&bytes[80..112]);
+        s_bytes.copy_from_slice(
+            bytes
+                .get(80..112)
+                .ok_or(BbsError::DeserializationError)?,
+        );
         let s = Fr::from_bytes(&s_bytes)?;
 
         Ok(Signature { a, e, s })
@@ -187,6 +227,9 @@ impl Signature {
 pub(crate) fn compute_b(vk: &VerifyingKey, messages: &[Fr], s: &Fr) -> BbsResult<G1> {
     if messages.len() != vk.message_generators.len() {
         return Err(BbsError::InvalidMessageCount);
+    }
+    if s.is_zero() {
+        return Err(BbsError::InvalidScalar);
     }
     let msg_term = if messages.is_empty() {
         G1::identity()
@@ -212,6 +255,12 @@ impl BbsSignature {
         e: &Fr,
         s: &Fr,
     ) -> BbsResult<Signature> {
+        if messages.len() != verifying_key.message_generators.len() {
+            return Err(BbsError::InvalidMessageCount);
+        }
+        if e.is_zero() || s.is_zero() || signing_key.sk.is_zero() {
+            return Err(BbsError::InvalidScalar);
+        }
         let b = compute_b(verifying_key, messages, s)?;
         let denom = e.add(&signing_key.sk);
         // denom == 0 iff e == -sk, i.e. astronomically unlikely for random e
@@ -262,6 +311,9 @@ impl BbsSignature {
             return Err(BbsError::InvalidMessageCount);
         }
         if signature.a.is_identity() {
+            return Ok(false);
+        }
+        if signature.e.is_zero() || signature.s.is_zero() {
             return Ok(false);
         }
 

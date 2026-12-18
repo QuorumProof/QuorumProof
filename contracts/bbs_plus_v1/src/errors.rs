@@ -22,6 +22,9 @@ pub enum BbsError {
     RevocationCheckFailed,
     CurveArithmeticError,
     ProofCompositionError,
+    InvalidIndexSet,
+    TrailingBytes,
+    IdentityPoint,
 }
 
 impl fmt::Display for BbsError {
@@ -46,6 +49,9 @@ impl fmt::Display for BbsError {
             BbsError::RevocationCheckFailed => write!(f, "Revocation check failed"),
             BbsError::CurveArithmeticError => write!(f, "Curve arithmetic error"),
             BbsError::ProofCompositionError => write!(f, "Proof composition error"),
+            BbsError::InvalidIndexSet => write!(f, "Invalid index set"),
+            BbsError::TrailingBytes => write!(f, "Trailing bytes after deserialization"),
+            BbsError::IdentityPoint => write!(f, "Unexpected identity point"),
         }
     }
 }
