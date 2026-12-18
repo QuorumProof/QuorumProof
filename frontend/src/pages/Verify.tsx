@@ -20,6 +20,7 @@ import {
   deriveStatus,
 } from './Verify.utils';
 import type { VerifyResult } from './Verify.utils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 const CLAIM_TYPE_OPTIONS: { value: ClaimType; label: string }[] = [
   { value: 'HasDegree', label: '🎓 Degree' },
@@ -313,7 +314,7 @@ export default function Verify() {
         <div className="container">
           Powered by <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

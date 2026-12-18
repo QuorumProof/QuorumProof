@@ -1,5 +1,6 @@
 import { Navbar } from '../components/Navbar';
 import { CredentialVerificationDashboard } from '../components/CredentialVerificationDashboard';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 export default function VerificationDashboard() {
   return (
@@ -13,7 +14,7 @@ export default function VerificationDashboard() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

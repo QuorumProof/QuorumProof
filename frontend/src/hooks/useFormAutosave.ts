@@ -10,6 +10,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const AUTOSAVE_PREFIX = 'qp_autosave_';
 
+/**
+ * Default maximum age of a restorable draft: 24 hours. Older drafts are deleted
+ * on read so forms (including Stellar addresses) are not kept in localStorage
+ * indefinitely.
+ */
+export const DEFAULT_DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 interface AutosaveEnvelope<T> {
   data: T;
   savedAt: number;
@@ -22,6 +29,8 @@ export interface UseFormAutosaveOptions {
   intervalMs?: number;
   /** When false, autosave is paused (no reads or writes). Default true. */
   enabled?: boolean;
+  /** Drafts saved longer ago than this are deleted, not restored. Default 24 hours. */
+  maxAgeMs?: number;
 }
 
 export interface UseFormAutosaveResult<T> {
@@ -41,13 +50,33 @@ function storageKeyFor(key: string): string {
   return AUTOSAVE_PREFIX + key;
 }
 
-function readDraft<T>(key: string): AutosaveEnvelope<T> | null {
+/**
+ * Delete every autosaved draft. Call on sign-out so one user's unsubmitted
+ * form data does not remain on a shared device.
+ */
+export function clearAllAutosaveDrafts(): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(AUTOSAVE_PREFIX)) keys.push(k);
+    }
+    keys.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Storage unavailable — nothing to clear.
+  }
+}
+
+function readDraft<T>(key: string, maxAgeMs: number): AutosaveEnvelope<T> | null {
   try {
     const raw = localStorage.getItem(storageKeyFor(key));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AutosaveEnvelope<T>;
     if (parsed && typeof parsed.savedAt === 'number' && 'data' in parsed) {
-      return parsed;
+      const age = Date.now() - parsed.savedAt;
+      if (age >= 0 && age <= maxAgeMs) return parsed;
+      // Expired (or saved in the future, which cannot be trusted): delete it.
+      localStorage.removeItem(storageKeyFor(key));
     }
   } catch {
     // Corrupt or unavailable storage — treat as no draft.
@@ -60,7 +89,12 @@ export function useFormAutosave<T>(
   value: T,
   options: UseFormAutosaveOptions = {},
 ): UseFormAutosaveResult<T> {
-  const { debounceMs = 1000, intervalMs = 30000, enabled = true } = options;
+  const {
+    debounceMs = 1000,
+    intervalMs = 30000,
+    enabled = true,
+    maxAgeMs = DEFAULT_DRAFT_MAX_AGE_MS,
+  } = options;
 
   // Snapshot the pristine value once so an untouched form never overwrites a
   // recovered draft. Lazy init keeps the serialization off every render.
@@ -73,7 +107,7 @@ export function useFormAutosave<T>(
     valueRef.current = value;
   });
 
-  const [restored] = useState(() => (enabled ? readDraft<T>(key) : null));
+  const [restored] = useState(() => (enabled ? readDraft<T>(key, maxAgeMs) : null));
   const [draft, setDraft] = useState<T | null>(() => {
     if (!restored) return null;
     // Ignore a stored draft that matches the pristine form — nothing to recover.
@@ -119,10 +153,17 @@ export function useFormAutosave<T>(
     return () => clearInterval(id);
   }, [enabled, intervalMs, save]);
 
-  // Final flush on unmount so in-flight edits aren't lost.
+  // Final flush on unmount so in-flight edits aren't lost. Read `save` through a
+  // ref: a cleanup closes over the `save` of its own render, so when `enabled`
+  // flips to false on submit, the old cleanup would re-write the draft that
+  // clear() just removed.
+  const saveRef = useRef(save);
   useEffect(() => {
-    return () => save();
+    saveRef.current = save;
   }, [save]);
+  useEffect(() => {
+    return () => saveRef.current();
+  }, []);
 
   return { draft, savedAt, hasDraft: draft !== null, save, clear };
 }
