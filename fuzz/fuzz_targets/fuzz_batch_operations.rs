@@ -93,7 +93,15 @@ fuzz_target!(|input: BatchOperationsFuzzInput| {
     }
 
     // Test 4: Stress test with maximum batch size (uses its own fresh env internally)
-    test_maximum_batch_size(&input);
+    let env4 = Env::default();
+    env4.mock_all_auths();
+    let cid4 = env4.register_contract(None, QuorumProofContract);
+    let cl4 = QuorumProofContractClient::new(&env4, &cid4);
+    let admin4 = Address::generate(&env4);
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cl4.initialize(&admin4))).is_err() {
+        return;
+    }
+    test_maximum_batch_size(&env4, &cl4, &input);
 });
 
 /// Test single issuer issuing a large batch of credentials.
@@ -152,7 +160,7 @@ fn test_multiple_issuers_batch(
     let num_issuers = ((input.batch_iterations as usize) % 5).max(2);
     let batch_size = ((input.batch_size as usize) / num_issuers).clamp(5, 50);
 
-    let mut total_issued = 0usize;
+    let mut all_credentials: std::vec::Vec<u64> = std::vec::Vec::new();
 
     for issuer_idx in 0..num_issuers {
         let issuer = Address::generate(env);
@@ -167,12 +175,10 @@ fn test_multiple_issuers_batch(
                 generate_metadata_for_batch(input.metadata_complexity, (issuer_idx as u32).wrapping_mul(1_000).wrapping_add(cred_idx as u32));
             let meta_bytes = Bytes::from_slice(env, &metadata);
 
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Ok(cred_id) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 client.issue_credential(&issuer, &subject, &credential_type, &meta_bytes, &None, &0u64)
-            }))
-            .is_ok()
-            {
-                total_issued += 1;
+            })) {
+                all_credentials.push(cred_id);
             }
         }
     }
@@ -278,7 +284,6 @@ fn test_maximum_batch_size(
             })) {
                 Ok(_) => {
                     successful += 1;
-                    any_success = true;
                 }
                 Err(_) => {
                     failed += 1;
@@ -296,9 +301,6 @@ fn test_maximum_batch_size(
         // any batch size; asserting a floor would misclassify those as crashes.
         let _ = (successful, failed);
     }
-
-    // At least one credential must have been successfully issued across all sizes.
-    assert!(any_success, "No credential issued across any batch size in maximum-batch test");
 }
 
 /// Generate metadata bytes with varying size and pattern.

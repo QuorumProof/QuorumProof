@@ -35,7 +35,7 @@ impl Fr {
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
         let scalar = Scalar::from_bytes(bytes);
-        if scalar.is_some().into() {
+        if bool::from(scalar.is_some()) {
             Ok(Fr(scalar.unwrap()))
         } else {
             Err(BbsError::InvalidScalar)
@@ -75,7 +75,7 @@ impl Fr {
 
     pub fn invert(&self) -> BbsResult<Fr> {
         let inv = self.0.invert();
-        if inv.is_some().into() {
+        if bool::from(inv.is_some()) {
             Ok(Fr(inv.unwrap()))
         } else {
             Err(BbsError::InvalidScalar)
@@ -141,7 +141,7 @@ impl G1 {
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
         let point = G1Affine::from_compressed(bytes);
-        if point.is_some().into() {
+        if bool::from(point.is_some()) {
             Ok(G1(point.unwrap()))
         } else {
             Err(BbsError::InvalidG1Point)
@@ -196,7 +196,7 @@ impl G2 {
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
         let point = G2Affine::from_compressed(bytes);
-        if point.is_some().into() {
+        if bool::from(point.is_some()) {
             Ok(G2(point.unwrap()))
         } else {
             Err(BbsError::InvalidG2Point)
@@ -388,5 +388,29 @@ mod tests {
         let g1 = G1::generator();
         let a = Fr::one();
         assert!(msm_g1(&vec![g1], &vec![a, a]).is_err());
+    }
+
+    #[test]
+    fn test_msm_g1_empty_inputs_are_identity() {
+        let result = msm_g1(&[], &[]).unwrap();
+        assert!(result.is_identity());
+    }
+
+    #[test]
+    fn test_linear_combination_g1_handles_identity_and_zero() {
+        let p = G1::generator();
+        let q = G1::generator();
+        let zero = Fr::zero();
+        let one = Fr::one();
+        let result = linear_combination_g1(&p, &zero, &q, &one);
+        assert_eq!(result, q);
+    }
+
+    #[test]
+    fn test_from_bytes_rejects_malformed_inputs_without_panicking() {
+        // All-ones compressed encodings are not valid subgroup points/scalars.
+        assert!(Fr::from_bytes(&[0xFFu8; 32]).is_err());
+        assert!(G1::from_bytes(&[0xFFu8; 48]).is_err());
+        assert!(G2::from_bytes(&[0xFFu8; 96]).is_err());
     }
 }

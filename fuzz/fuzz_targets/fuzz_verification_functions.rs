@@ -24,7 +24,9 @@ fuzz_target!(|input: VerificationFuzzInput| {
     let contract_id = env.register_contract(None, QuorumProofContract);
     let client = QuorumProofContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
-    client.initialize(&admin);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.initialize(&admin)
+    }));
 
     let cred_count = (input.num_credentials as usize).clamp(1, 5);
     let slice_count = (input.num_slices as usize).clamp(1, 3);
@@ -64,9 +66,8 @@ fuzz_target!(|input: VerificationFuzzInput| {
     for _ in 0..slice_count {
         let creator = Address::generate(&env);
         let attestor_count = (threshold as usize).clamp(1, 5);
-        let mut attestors = SorobanVec::new(&env);
         // All attestors get weight 1; threshold ≤ attestor_count so quorum is reachable
-        let mut weights = SorobanVec::new(&env);
+        let slice_threshold = threshold.min(attestor_count as u32);
 
         // Build attestor list and a matching weights vector (each weight = 1).
         let mut attestors = SorobanVec::new(&env);
@@ -76,13 +77,11 @@ fuzz_target!(|input: VerificationFuzzInput| {
             weights.push_back(1u32);
         }
 
-        let creator = Address::generate(&env);
-
         // Fix #1882: create_slice signature is
         //   create_slice(env, creator, attestors, weights, threshold)
         // The previous call was missing `creator` and `weights`.
         let slice_id = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.create_slice(&creator, &attestors, &weights, &threshold)
+            client.create_slice(&creator, &attestors, &weights, &slice_threshold)
         })) {
             Ok(id) => id,
             Err(_) => continue,
@@ -98,7 +97,13 @@ fuzz_target!(|input: VerificationFuzzInput| {
                 //          attestation_value: bool, expires_at: Option<u64>)
                 // The previous call was missing attestation_value and expires_at.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    client.attest(&attestor, &credential_id, &slice_id, &true, &None)
+                    client.attest(
+                        &attestor,
+                        &credential_id,
+                        &slice_id,
+                        &input.attestation_value,
+                        &None,
+                    )
                 }));
 
                 // is_attested(credential_id, slice_id)
@@ -115,8 +120,6 @@ fuzz_target!(|input: VerificationFuzzInput| {
             }
         }
 
-        // suppress unused variable warning
-        let _ = slice_idx;
     }
 });
 

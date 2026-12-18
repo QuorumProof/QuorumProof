@@ -121,24 +121,37 @@ impl VerifyingKey {
         if bytes.len() < 96 + 48 {
             return Err(BbsError::DeserializationError);
         }
-        let mut offset = 0;
+        let mut offset = 0usize;
 
         let mut w_bytes = [0u8; 96];
         w_bytes.copy_from_slice(&bytes[offset..offset + 96]);
         let w = G2::from_bytes(&w_bytes)?;
-        offset += 96;
+        offset = offset
+            .checked_add(96)
+            .ok_or(BbsError::DeserializationError)?;
 
         let mut q1_bytes = [0u8; 48];
         q1_bytes.copy_from_slice(&bytes[offset..offset + 48]);
         let q1 = G1::from_bytes(&q1_bytes)?;
-        offset += 48;
+        offset = offset
+            .checked_add(48)
+            .ok_or(BbsError::DeserializationError)?;
 
         let mut message_generators = Vec::new();
-        while offset + 48 <= bytes.len() {
+        while let Some(end) = offset.checked_add(48) {
+            if end > bytes.len() {
+                break;
+            }
             let mut g_bytes = [0u8; 48];
-            g_bytes.copy_from_slice(&bytes[offset..offset + 48]);
+            g_bytes.copy_from_slice(&bytes[offset..end]);
             message_generators.push(G1::from_bytes(&g_bytes)?);
-            offset += 48;
+            offset = end;
+        }
+
+        // Reject trailing partial generator bytes rather than silently
+        // ignoring them.
+        if offset != bytes.len() {
+            return Err(BbsError::DeserializationError);
         }
 
         Ok(VerifyingKey {
@@ -167,6 +180,8 @@ impl Signature {
     }
 
     pub fn from_bytes(bytes: &[u8; 112]) -> BbsResult<Self> {
+        // The fixed 112-byte layout (48 + 32 + 32) is enforced by the array
+        // type; all point/scalar decoding errors propagate as `BbsError`.
         let mut a_bytes = [0u8; 48];
         a_bytes.copy_from_slice(&bytes[0..48]);
         let a = G1::from_bytes(&a_bytes)?;
@@ -317,6 +332,42 @@ mod tests {
         assert_eq!(vk.w, vk2.w);
         assert_eq!(vk.q1, vk2.q1);
         assert_eq!(vk.message_generators, vk2.message_generators);
+    }
+
+    #[test]
+    fn test_verifying_key_from_bytes_rejects_truncated() {
+        let sk = SigningKey::generate(&mut rng());
+        let vk = VerifyingKey::derive(sk.public_key(), b"credential-type-1", 2).unwrap();
+        let bytes = vk.to_bytes();
+
+        // Too short for the fixed header.
+        assert!(VerifyingKey::from_bytes(&bytes[..100]).is_err());
+        // Header present but a generator is cut short.
+        assert!(VerifyingKey::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        assert!(VerifyingKey::from_bytes(&bytes[..bytes.len() - 47]).is_err());
+    }
+
+    #[test]
+    fn test_verifying_key_from_bytes_rejects_trailing_garbage() {
+        let sk = SigningKey::generate(&mut rng());
+        let vk = VerifyingKey::derive(sk.public_key(), b"credential-type-1", 2).unwrap();
+        let mut bytes = vk.to_bytes();
+        bytes.push(0xAB);
+        assert!(VerifyingKey::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_signature_from_bytes_rejects_invalid_encodings() {
+        // All-zero bytes decode to the identity point / zero scalar, which
+        // must surface as an error rather than panicking.
+        let zeros = [0u8; 112];
+        assert!(Signature::from_bytes(&zeros).is_err());
+
+        // Garbage in the A region.
+        let mut garbage = [0xFFu8; 112];
+        garbage[48..80].copy_from_slice(&Fr::one().to_bytes());
+        garbage[80..112].copy_from_slice(&Fr::one().to_bytes());
+        assert!(Signature::from_bytes(&garbage).is_err());
     }
 
     #[test]
