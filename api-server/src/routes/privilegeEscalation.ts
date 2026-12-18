@@ -7,7 +7,7 @@ import { validate, schemas } from '../middleware/validate.js';
 const router = Router();
 
 // POST /api/admin/privilege-escalation/mfa-challenge - Request MFA for escalation
-router.post('/mfa-challenge', validate(schemas.privilegeMfaChallenge), (req: Request, res: Response) => {
+router.post('/mfa-challenge', validate(schemas.privilegeMfaChallenge), async (req: Request, res: Response) => {
   try {
     const { userId } = req.body;
 
@@ -16,7 +16,7 @@ router.post('/mfa-challenge', validate(schemas.privilegeMfaChallenge), (req: Req
       return;
     }
 
-    const challenge = privilegeEscalationManager.requireMFAForEscalation(userId);
+    const challenge = await privilegeEscalationManager.requireMFAForEscalation(userId);
 
     res.json({
       userId,
@@ -34,7 +34,7 @@ router.post('/mfa-challenge', validate(schemas.privilegeMfaChallenge), (req: Req
 });
 
 // POST /api/admin/privilege-escalation/verify-mfa - Verify MFA code
-router.post('/verify-mfa', validate(schemas.privilegeVerifyMfa), (req: Request, res: Response) => {
+router.post('/verify-mfa', validate(schemas.privilegeVerifyMfa), async (req: Request, res: Response) => {
   try {
     const { userId, code } = req.body;
 
@@ -43,7 +43,7 @@ router.post('/verify-mfa', validate(schemas.privilegeVerifyMfa), (req: Request, 
       return;
     }
 
-    const verified = privilegeEscalationManager.verifyMFACode(userId, code);
+    const verified = await privilegeEscalationManager.verifyMFACode(userId, code);
 
     if (!verified) {
       res.status(401).json(problemJson(401, 'invalid-mfa-code', 'Invalid or expired MFA code'));
@@ -62,7 +62,7 @@ router.post('/verify-mfa', validate(schemas.privilegeVerifyMfa), (req: Request, 
 });
 
 // POST /api/admin/privilege-escalation/request - Submit privilege change request
-router.post('/request', validate(schemas.privilegeRequest), (req: Request, res: Response) => {
+router.post('/request', validate(schemas.privilegeRequest), async (req: Request, res: Response) => {
   try {
     const { userId, newRole, reason, approvers } = req.body;
 
@@ -71,7 +71,7 @@ router.post('/request', validate(schemas.privilegeRequest), (req: Request, res: 
       return;
     }
 
-    const requestId = privilegeEscalationManager.submitApprovalRequest(
+    const requestId = await privilegeEscalationManager.submitApprovalRequest(
       userId,
       newRole,
       approvers || [],
@@ -94,7 +94,7 @@ router.post('/request', validate(schemas.privilegeRequest), (req: Request, res: 
 });
 
 // POST /api/admin/privilege-escalation/approve - Approve a privilege change
-router.post('/approve', validate(schemas.privilegeApproval), (req: Request, res: Response) => {
+router.post('/approve', validate(schemas.privilegeApproval), async (req: Request, res: Response) => {
   try {
     const { requestId, approverId } = req.body;
 
@@ -103,7 +103,7 @@ router.post('/approve', validate(schemas.privilegeApproval), (req: Request, res:
       return;
     }
 
-    const approved = privilegeEscalationManager.approvePrivilegeChange(requestId, approverId);
+    const approved = await privilegeEscalationManager.approvePrivilegeChange(requestId, approverId);
 
     if (!approved) {
       res.status(404).json(problemJson(404, 'not-found', 'Request not found'));
@@ -122,7 +122,7 @@ router.post('/approve', validate(schemas.privilegeApproval), (req: Request, res:
 });
 
 // POST /api/admin/privilege-escalation/reject - Reject a privilege change
-router.post('/reject', validate(schemas.privilegeRejection), (req: Request, res: Response) => {
+router.post('/reject', validate(schemas.privilegeRejection), async (req: Request, res: Response) => {
   try {
     const { requestId, approverId, reason } = req.body;
 
@@ -131,7 +131,7 @@ router.post('/reject', validate(schemas.privilegeRejection), (req: Request, res:
       return;
     }
 
-    const rejected = privilegeEscalationManager.rejectPrivilegeChange(requestId, approverId, reason);
+    const rejected = await privilegeEscalationManager.rejectPrivilegeChange(requestId, approverId, reason);
 
     if (!rejected) {
       res.status(404).json(problemJson(404, 'not-found', 'Request not found'));
@@ -172,9 +172,9 @@ router.get('/audit-log', (req: Request, res: Response) => {
 });
 
 // GET /api/admin/privilege-escalation/pending - Get pending approvals
-router.get('/pending', (req: Request, res: Response) => {
+router.get('/pending', async (req: Request, res: Response) => {
   try {
-    const pending = privilegeEscalationManager.getPendingApprovals();
+    const pending = await privilegeEscalationManager.getPendingApprovals();
 
     res.json({
       total: pending.length,

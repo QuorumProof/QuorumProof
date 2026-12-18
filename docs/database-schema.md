@@ -170,6 +170,26 @@ erDiagram
         BOOLEAN enabled
         TIMESTAMPTZ updated_at
     }
+    privilege_mfa_challenges {
+        TEXT user_id PK
+        TEXT method
+        TEXT code_salt
+        TEXT code_hash
+        TIMESTAMPTZ expires_at
+        INTEGER attempts
+        TIMESTAMPTZ created_at
+    }
+    privilege_pending_approvals {
+        TEXT request_id PK
+        TEXT user_id
+        TEXT new_role
+        TEXT reason
+        BOOLEAN mfa_verified
+        BOOLEAN approval_required
+        TEXT approvers
+        TEXT approved_by
+        TIMESTAMPTZ created_at
+    }
     proof_requests {
         TEXT id PK
         INTEGER credential_id
@@ -398,6 +418,8 @@ erDiagram
 | `mfa_enrollments` | 9 | 0 | `0004_mfa.up.sql` |
 | `notification_history` | 11 | 0 | `0003_notifications.up.sql` |
 | `notification_preferences` | 8 | 0 | `0003_notifications.up.sql` |
+| `privilege_mfa_challenges` | 7 | 0 | `0013_privilege_escalation.up.sql` |
+| `privilege_pending_approvals` | 9 | 0 | `0013_privilege_escalation.up.sql` |
 | `proof_requests` | 8 | 0 | `0010_proof_requests.up.sql` |
 | `recovery_otps` | 4 | 1 | `0003_recovery.up.sql` |
 | `recovery_requests` | 13 | 0 | `0003_recovery.up.sql` |
