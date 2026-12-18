@@ -136,6 +136,32 @@ erDiagram
         BIGINT created_at
         BIGINT updated_at
     }
+    metrics_daily_buckets {
+        DATE bucket_date PK
+        BIGINT issued_count
+        BIGINT attested_count
+        BIGINT revoked_count
+        BIGINT suspended_count
+        BIGINT verified_count
+        TEXT unique_issuers
+        TEXT unique_subjects
+        TEXT unique_attestors
+        DOUBLE anomaly_score
+        TIMESTAMPTZ updated_at
+    }
+    metrics_hourly_buckets {
+        DATE bucket_date PK
+        SMALLINT bucket_hour PK
+        BIGINT issued_count
+        BIGINT attested_count
+        BIGINT revoked_count
+        BIGINT suspended_count
+        BIGINT verified_count
+        TEXT unique_issuers
+        TEXT unique_subjects
+        TEXT unique_attestors
+        TIMESTAMPTZ updated_at
+    }
     mfa_enrollments {
         TEXT user_id PK
         TEXT secret_enc
@@ -415,6 +441,8 @@ erDiagram
 | `decryption_audit_log` | 6 | 0 | `0008_threshold_encryption.up.sql` |
 | `decryption_authorizations` | 8 | 0 | `0008_threshold_encryption.up.sql` |
 | `encrypted_credentials` | 8 | 0 | `0008_threshold_encryption.up.sql` |
+| `metrics_daily_buckets` | 11 | 0 | `0014_metrics_aggregates.up.sql` |
+| `metrics_hourly_buckets` | 11 | 0 | `0014_metrics_aggregates.up.sql` |
 | `mfa_enrollments` | 9 | 0 | `0004_mfa.up.sql` |
 | `notification_history` | 11 | 0 | `0003_notifications.up.sql` |
 | `notification_preferences` | 8 | 0 | `0003_notifications.up.sql` |
