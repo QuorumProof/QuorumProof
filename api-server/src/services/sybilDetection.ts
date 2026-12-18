@@ -6,11 +6,22 @@
  * - Behavioral anomalies
  * - Credential creation scoring
  * - High-risk account alerting
+ *
+ * Persistence (Issue #2127): activity, scores and alerts are stored through a
+ * SybilDetectionStore. With the shared Postgres pool initialised this is the
+ * `sybil_*` tables, so flagged accounts stay flagged across restarts. Without a
+ * pool the in-memory store is used (tests, local runs).
  */
 
 import { randomBytes } from 'crypto';
+import { tryGetPool } from '../db.js';
+import { PgSybilDetectionStore, InMemorySybilDetectionStore, type SybilDetectionStore } from '../stores/sybilDetectionStore.js';
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
+
+export interface SybilDetectionServiceOptions {
+  store?: SybilDetectionStore;
+}
 
 export interface AccountActivity {
   address: string;
@@ -46,57 +57,74 @@ export interface AnomalyAlert {
 }
 
 export class SybilDetectionService {
-  private accountActivity: Map<string, AccountActivity> = new Map();
-  private sybilScores: Map<string, SybilScore> = new Map();
-  private anomalyAlerts: Map<string, AnomalyAlert> = new Map();
+  private readonly injectedStore?: SybilDetectionStore;
+  private memoryFallback?: InMemorySybilDetectionStore;
 
   private readonly RAPID_CREATION_THRESHOLD = 5; // credentials
   private readonly RAPID_CREATION_WINDOW = 60 * 60 * 1000; // 1 hour in ms
   private readonly ANOMALY_SCORE_THRESHOLD = 70;
   private readonly CRITICAL_SCORE_THRESHOLD = 85;
 
+  constructor(options: SybilDetectionServiceOptions = {}) {
+    this.injectedStore = options.store;
+  }
+
+  /**
+   * Resolved per call so a service created before initPool() still uses Postgres.
+   * Without a pool each instance gets its own in-memory store, so instances stay isolated.
+   */
+  private get store(): SybilDetectionStore {
+    if (this.injectedStore) return this.injectedStore;
+    const pool = tryGetPool();
+    if (pool) return new PgSybilDetectionStore(pool);
+    this.memoryFallback ??= new InMemorySybilDetectionStore();
+    return this.memoryFallback;
+  }
+
   /**
    * Records a credential creation event
    */
-  recordCredentialCreation(address: string): void {
+  async recordCredentialCreation(address: string): Promise<void> {
     const now = Date.now();
-    const existing = this.accountActivity.get(address);
 
-    if (existing) {
-      existing.credential_count++;
-      existing.last_credential_created = new Date().toISOString();
-      existing.creation_timestamps.push(now);
-      // Keep only last 24 hours of timestamps
-      existing.creation_timestamps = existing.creation_timestamps.filter(
-        ts => now - ts < 24 * 60 * 60 * 1000
-      );
-    } else {
-      this.accountActivity.set(address, {
+    // One atomic read-modify-write, so concurrent events for an account are all counted.
+    const activity = await this.store.updateAccountActivity(address, (current) => {
+      if (current) {
+        // Keep only last 24 hours of timestamps
+        const timestamps = [...current.creation_timestamps, now].filter(
+          ts => now - ts < 24 * 60 * 60 * 1000
+        );
+        return {
+          ...current,
+          credential_count: current.credential_count + 1,
+          last_credential_created: new Date().toISOString(),
+          creation_timestamps: timestamps,
+        };
+      }
+      return {
         address,
         credential_count: 1,
         last_credential_created: new Date().toISOString(),
         creation_timestamps: [now],
-      });
-    }
+      };
+    });
 
-    this.checkForAnomalies(address);
-    this.updateSybilScore(address);
+    await this.checkForAnomalies(activity);
+    await this.updateSybilScore(activity);
   }
 
   /**
    * Analyzes behavioral patterns for Sybil indicators
    */
-  private checkForAnomalies(address: string): void {
-    const activity = this.accountActivity.get(address);
-    if (!activity) return;
-
+  private async checkForAnomalies(activity: AccountActivity): Promise<void> {
+    const address = activity.address;
     const now = Date.now();
     const recentCreations = activity.creation_timestamps.filter(
       ts => now - ts < this.RAPID_CREATION_WINDOW
     );
 
     if (recentCreations.length >= this.RAPID_CREATION_THRESHOLD) {
-      this.createAlert(
+      await this.createAlert(
         address,
         'rapid_creation',
         'high',
@@ -111,7 +139,7 @@ export class SybilDetectionService {
 
     const timeDiffs = this.calculateTimeDifferences(recentCreations);
     if (this.detectUnusualPattern(timeDiffs)) {
-      this.createAlert(
+      await this.createAlert(
         address,
         'unusual_pattern',
         'medium',
@@ -127,12 +155,8 @@ export class SybilDetectionService {
   /**
    * Calculates Sybil score based on multiple factors
    */
-  private updateSybilScore(address: string): void {
-    const activity = this.accountActivity.get(address);
-    if (!activity) {
-      this.sybilScores.delete(address);
-      return;
-    }
+  private async updateSybilScore(activity: AccountActivity): Promise<void> {
+    const address = activity.address;
 
     const now = Date.now();
     const factors: SybilScoreFactor[] = [];
@@ -162,10 +186,10 @@ export class SybilDetectionService {
       calculated_at: new Date().toISOString(),
     };
 
-    this.sybilScores.set(address, sybilScore);
+    await this.store.upsertSybilScore(sybilScore);
 
     if (normalizedScore >= this.CRITICAL_SCORE_THRESHOLD) {
-      this.createAlert(
+      await this.createAlert(
         address,
         'high_score',
         'critical',
@@ -256,27 +280,27 @@ export class SybilDetectionService {
   /**
    * Gets the Sybil score for an address
    */
-  getSybilScore(address: string): SybilScore | null {
-    return this.sybilScores.get(address) || null;
+  async getSybilScore(address: string): Promise<SybilScore | null> {
+    return this.store.getSybilScore(address);
   }
 
   /**
    * Gets account activity for an address
    */
-  getAccountActivity(address: string): AccountActivity | null {
-    return this.accountActivity.get(address) || null;
+  async getAccountActivity(address: string): Promise<AccountActivity | null> {
+    return this.store.getAccountActivity(address);
   }
 
   /**
    * Creates an anomaly alert
    */
-  private createAlert(
+  private async createAlert(
     address: string,
     alertType: AnomalyAlert['alert_type'],
     severity: RiskLevel,
     description: string,
     evidence: Record<string, unknown>
-  ): void {
+  ): Promise<void> {
     const alertId = `alert_${Date.now()}_${randomBytes(16).toString('hex')}`;
 
     const alert: AnomalyAlert = {
@@ -290,44 +314,35 @@ export class SybilDetectionService {
       dismissed: false,
     };
 
-    this.anomalyAlerts.set(alertId, alert);
+    await this.store.insertAlert(alert);
   }
 
   /**
    * Gets active alerts for an address
    */
-  getAlertsForAddress(address: string): AnomalyAlert[] {
-    return Array.from(this.anomalyAlerts.values()).filter(
-      alert => alert.address === address && !alert.dismissed
-    );
+  async getAlertsForAddress(address: string): Promise<AnomalyAlert[]> {
+    return this.store.listActiveAlertsForAddress(address);
   }
 
   /**
    * Dismisses an alert
    */
-  dismissAlert(alertId: string): boolean {
-    const alert = this.anomalyAlerts.get(alertId);
-    if (alert) {
-      alert.dismissed = true;
-      return true;
-    }
-    return false;
+  async dismissAlert(alertId: string): Promise<boolean> {
+    return this.store.dismissAlert(alertId);
   }
 
   /**
    * Gets all active alerts
    */
-  getAllActiveAlerts(): AnomalyAlert[] {
-    return Array.from(this.anomalyAlerts.values()).filter(alert => !alert.dismissed);
+  async getAllActiveAlerts(): Promise<AnomalyAlert[]> {
+    return this.store.listAllActiveAlerts();
   }
 
   /**
    * Gets high-risk accounts
    */
-  getHighRiskAccounts(): SybilScore[] {
-    return Array.from(this.sybilScores.values()).filter(
-      score => score.risk_level === 'high' || score.risk_level === 'critical'
-    );
+  async getHighRiskAccounts(): Promise<SybilScore[]> {
+    return this.store.listHighRiskScores();
   }
 
   private detectUnusualPattern(timeDiffs: number[]): boolean {
