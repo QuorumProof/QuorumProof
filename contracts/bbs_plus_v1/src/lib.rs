@@ -65,6 +65,33 @@ pub const DOMAIN_ACCUMULATOR: &str = "QuorumProof-Accumulator-v1";
 /// Maximum number of attributes per credential
 pub const MAX_MESSAGES_PER_CREDENTIAL: u32 = 255;
 
+/// Validate a message vector before it is fed into credential issuance or
+/// batch signing/verification paths. Returns a `BbsError` instead of letting
+/// downstream code panic (e.g. on empty inputs or oversized attribute sets).
+pub fn validate_messages(messages: &[Fr]) -> BbsResult<()> {
+    if messages.is_empty() {
+        return Err(BbsError::InvalidInput("messages must not be empty"));
+    }
+    if messages.len() > MAX_MESSAGES_PER_CREDENTIAL as usize {
+        return Err(BbsError::InvalidInput(
+            "message count exceeds MAX_MESSAGES_PER_CREDENTIAL",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a batch of message vectors for batch issuance/signing flows.
+/// Rejects empty batches and any invalid individual message vector.
+pub fn validate_message_batch(batch: &[alloc::vec::Vec<Fr>]) -> BbsResult<()> {
+    if batch.is_empty() {
+        return Err(BbsError::InvalidInput("batch must not be empty"));
+    }
+    for messages in batch {
+        validate_messages(messages)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod integration_tests {
     use super::*;
@@ -151,5 +178,65 @@ mod integration_tests {
         let witnesses_v2 = epoch.reissue_all(&acc).unwrap();
         assert!(witnesses_v2.get(&alice.to_bytes()).is_none());
         assert!(witnesses_v2.get(&bob.to_bytes()).is_some());
+    }
+
+    // ── Regression tests for #2096 / #2097 (fuzz_credential_issuance and
+    //    fuzz_batch_operations crashes) ─────────────────────────────────────
+
+    #[test]
+    fn test_validate_messages_rejects_empty_and_oversized() {
+        assert!(validate_messages(&[]).is_err());
+
+        let too_many: vec::Vec<Fr> = (0..=MAX_MESSAGES_PER_CREDENTIAL)
+            .map(|i| Fr::from_u64(i as u64))
+            .collect();
+        assert!(validate_messages(&too_many).is_err());
+
+        let ok: vec::Vec<Fr> = (0..MAX_MESSAGES_PER_CREDENTIAL)
+            .map(|i| Fr::from_u64(i as u64))
+            .collect();
+        assert!(validate_messages(&ok).is_ok());
+    }
+
+    #[test]
+    fn test_validate_message_batch_rejects_empty_and_invalid_entries() {
+        assert!(validate_message_batch(&[]).is_err());
+
+        let batch_with_empty = vec![vec![Fr::from_u64(1)], vec![]];
+        assert!(validate_message_batch(&batch_with_empty).is_err());
+
+        let valid_batch = vec![vec![Fr::from_u64(1), Fr::from_u64(2)], vec![Fr::from_u64(3)]];
+        assert!(validate_message_batch(&valid_batch).is_ok());
+    }
+
+    #[test]
+    fn test_issuance_with_empty_messages_returns_error_not_panic() {
+        let mut rng = StdRng::seed_from_u64(2096);
+        let issuer_sk = SigningKey::generate(&mut rng);
+        let issuer_pk = issuer_sk.public_key();
+        let vk = VerifyingKey::derive(issuer_pk, b"fuzz-regression", 1).unwrap();
+
+        // Empty message set must be rejected by validation before signing.
+        assert!(validate_messages(&[]).is_err());
+        // Signing an empty message set must not panic; it should surface an error.
+        let result = BbsSignature::sign(&mut rng, &issuer_sk, &vk, &[]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_batch_operations_with_empty_batch_do_not_panic() {
+        let mut rng = StdRng::seed_from_u64(2097);
+        let issuer_sk = SigningKey::generate(&mut rng);
+        let issuer_pk = issuer_sk.public_key();
+        let vk = VerifyingKey::derive(issuer_pk, b"fuzz-batch-regression", 1).unwrap();
+
+        assert!(validate_message_batch(&[]).is_err());
+
+        // Batch sign/verify with an empty batch must return an error, not panic.
+        let empty_batch: vec::Vec<vec::Vec<Fr>> = vec![];
+        let sign_result = batch_sign(&mut rng, &issuer_sk, &vk, &empty_batch);
+        assert!(sign_result.is_err());
+        let verify_result = batch_verify(&vk, &empty_batch, &[]);
+        assert!(verify_result.is_err());
     }
 }

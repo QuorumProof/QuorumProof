@@ -35,10 +35,9 @@ impl Fr {
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
         let scalar = Scalar::from_bytes(bytes);
-        if scalar.is_some().into() {
-            Ok(Fr(scalar.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Option::<Scalar>::from(scalar) {
+            Some(s) => Ok(Fr(s)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -75,10 +74,9 @@ impl Fr {
 
     pub fn invert(&self) -> BbsResult<Fr> {
         let inv = self.0.invert();
-        if inv.is_some().into() {
-            Ok(Fr(inv.unwrap()))
-        } else {
-            Err(BbsError::InvalidScalar)
+        match Option::<Scalar>::from(inv) {
+            Some(s) => Ok(Fr(s)),
+            None => Err(BbsError::InvalidScalar),
         }
     }
 
@@ -141,10 +139,9 @@ impl G1 {
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
         let point = G1Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G1(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG1Point)
+        match Option::<G1Affine>::from(point) {
+            Some(p) => Ok(G1(p)),
+            None => Err(BbsError::InvalidG1Point),
         }
     }
 
@@ -196,10 +193,9 @@ impl G2 {
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
         let point = G2Affine::from_compressed(bytes);
-        if point.is_some().into() {
-            Ok(G2(point.unwrap()))
-        } else {
-            Err(BbsError::InvalidG2Point)
+        match Option::<G2Affine>::from(point) {
+            Some(p) => Ok(G2(p)),
+            None => Err(BbsError::InvalidG2Point),
         }
     }
 
@@ -266,10 +262,17 @@ impl core::ops::AddAssign<Gt> for Gt {
 }
 
 /// Linear combination: compute a * P + b * Q
-pub fn linear_combination_g1(p: &G1, a: &Fr, q: &G1, b: &Fr) -> G1 {
+///
+/// Validates that neither input point is the identity, returning
+/// `BbsError::InvalidG1Point` otherwise. (Scalar multiplication by zero is
+/// well-defined and yields the identity, so zero scalars are accepted.)
+pub fn linear_combination_g1(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResult<G1> {
+    if p.is_identity() || q.is_identity() {
+        return Err(BbsError::InvalidG1Point);
+    }
     let p_proj = G1Projective::from(p.0) * a.0;
     let q_proj = G1Projective::from(q.0) * b.0;
-    G1((p_proj + q_proj).into())
+    Ok(G1((p_proj + q_proj).into()))
 }
 
 /// Multi-scalar multiplication: sum_i(scalars[i] * generators[i]).
@@ -286,6 +289,9 @@ pub fn msm_g1(generators: &[G1], scalars: &[Fr]) -> BbsResult<G1> {
 
     let mut acc = G1Projective::identity();
     for (g, s) in generators.iter().zip(scalars.iter()) {
+        if g.is_identity() {
+            return Err(BbsError::InvalidG1Point);
+        }
         acc += G1Projective::from(g.0) * s.0;
     }
     Ok(G1(acc.into()))
@@ -388,5 +394,20 @@ mod tests {
         let g1 = G1::generator();
         let a = Fr::one();
         assert!(msm_g1(&vec![g1], &vec![a, a]).is_err());
+    }
+
+    #[test]
+    fn test_msm_g1_rejects_identity_generator() {
+        let a = Fr::one();
+        assert!(msm_g1(&vec![G1::identity()], &vec![a]).is_err());
+    }
+
+    #[test]
+    fn test_linear_combination_g1_rejects_identity() {
+        let g = G1::generator();
+        let a = Fr::one();
+        assert!(linear_combination_g1(&G1::identity(), &a, &g, &a).is_err());
+        assert!(linear_combination_g1(&g, &a, &G1::identity(), &a).is_err());
+        assert!(linear_combination_g1(&g, &a, &g, &a).is_ok());
     }
 }
