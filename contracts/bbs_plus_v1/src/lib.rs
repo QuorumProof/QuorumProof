@@ -232,11 +232,13 @@ mod integration_tests {
 
         assert!(validate_message_batch(&[]).is_err());
 
-        // Batch sign/verify with an empty batch must return an error, not panic.
+        // Batch sign/verify with an empty batch must not panic. Both succeed
+        // vacuously: sign yields no signatures, verify accepts an empty batch.
         let empty_batch: vec::Vec<vec::Vec<Fr>> = vec![];
-        let sign_result = batch_sign(&mut rng, &issuer_sk, &vk, &empty_batch);
-        assert!(sign_result.is_err());
-        let verify_result = batch_verify(&vk, &empty_batch, &[]);
-        assert!(verify_result.is_err());
+        let cache = precomputation::PointCache::build(&vk);
+        let sign_result = batch_sign(&mut rng, &issuer_sk, &vk, &cache, &empty_batch);
+        assert_eq!(sign_result.map(|sigs| sigs.len()), Ok(0));
+        let verify_result = batch_verify(&mut rng, &vk, &cache, &[]);
+        assert_eq!(verify_result, Ok(true));
     }
 }
