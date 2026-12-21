@@ -54,9 +54,10 @@ fn known_invalid_proofs(
     valid: &[u8],
 ) -> Option<std::vec::Vec<(&'static str, Bytes)>> {
     let proof_len = GROTH16_BLS_PROOF_LEN as usize;
-    // Guard against short/empty `valid` proofs: indexing `valid[0]`,
-    // `valid[..proof_len - 1]` or `last_mut()` would panic on arbitrary input.
-    if valid.len() < proof_len {
+    // Guard against a malformed `valid` slice (e.g. a degenerate proof whose
+    // length does not match the expected encoding) so the indexing below can
+    // never panic out of bounds.
+    if valid.len() != proof_len || proof_len == 0 {
         return None;
     }
     let mut flip_first = valid.to_vec();
@@ -211,15 +212,13 @@ fuzz_target!(|input: FuzzInput| {
         known_invalid_proofs(&env, &toy, input.credential_id, claim, &valid_bytes)
     {
         for (name, bad) in invalid_proofs {
-            assert_rejected(&verify, &bad, name);
+            assert_rejected(|p| verify(p), &bad, name);
         }
     }
 
     // Arbitrary fuzz input: anything other than the valid proof must be rejected.
-    if let Some(result) = verify(&proof) {
-        if input.proof != valid_bytes {
-            assert!(!result, "arbitrary non-valid proof must not pass real verification");
-        }
+    if input.proof != valid_bytes {
+        assert_rejected(|p| verify(p), &proof, "arbitrary_fuzz_input");
     }
 });
 

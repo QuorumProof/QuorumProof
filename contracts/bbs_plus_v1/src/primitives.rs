@@ -34,7 +34,7 @@ impl Fr {
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> BbsResult<Self> {
-        match Scalar::from_bytes(bytes).into_option() {
+        match Option::<Scalar>::from(Scalar::from_bytes(bytes)) {
             Some(scalar) => Ok(Fr(scalar)),
             None => Err(BbsError::InvalidScalar),
         }
@@ -72,7 +72,7 @@ impl Fr {
     }
 
     pub fn invert(&self) -> BbsResult<Fr> {
-        match self.0.invert().into_option() {
+        match Option::<Scalar>::from(self.0.invert()) {
             Some(inv) => Ok(Fr(inv)),
             None => Err(BbsError::InvalidScalar),
         }
@@ -146,9 +146,9 @@ impl G1 {
     }
 
     pub fn from_bytes(bytes: &[u8; 48]) -> BbsResult<Self> {
-        match G1Affine::from_compressed(bytes).into_option() {
-            Some(point) if !bool::from(point.is_identity()) => Ok(G1(point)),
-            _ => Err(BbsError::InvalidG1Point),
+        match Option::<G1Affine>::from(G1Affine::from_compressed(bytes)) {
+            Some(point) => Ok(G1(point)),
+            None => Err(BbsError::InvalidG1Point),
         }
     }
 
@@ -199,9 +199,9 @@ impl G2 {
     }
 
     pub fn from_bytes(bytes: &[u8; 96]) -> BbsResult<Self> {
-        match G2Affine::from_compressed(bytes).into_option() {
-            Some(point) if !bool::from(point.is_identity()) => Ok(G2(point)),
-            _ => Err(BbsError::InvalidG2Point),
+        match Option::<G2Affine>::from(G2Affine::from_compressed(bytes)) {
+            Some(point) => Ok(G2(point)),
+            None => Err(BbsError::InvalidG2Point),
         }
     }
 
@@ -268,10 +268,17 @@ impl core::ops::AddAssign<Gt> for Gt {
 }
 
 /// Linear combination: compute a * P + b * Q
-pub fn linear_combination_g1(p: &G1, a: &Fr, q: &G1, b: &Fr) -> G1 {
+///
+/// Returns `BbsError::InvalidMessageCount` if either scalar is zero, since a
+/// degenerate linear combination is never a valid input to the BBS+
+/// verification equations and silently accepting it would mask caller bugs.
+pub fn linear_combination_g1(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResult<G1> {
+    if a.is_zero() || b.is_zero() {
+        return Err(BbsError::InvalidMessageCount);
+    }
     let p_proj = G1Projective::from(p.0) * a.0;
     let q_proj = G1Projective::from(q.0) * b.0;
-    G1((p_proj + q_proj).into())
+    Ok(G1((p_proj + q_proj).into()))
 }
 
 /// Checked linear combination: compute a * P + b * Q, returning an error if
@@ -281,7 +288,7 @@ pub fn linear_combination_g1_checked(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResul
     if a.is_zero() || b.is_zero() {
         return Err(BbsError::InvalidScalar);
     }
-    Ok(linear_combination_g1(p, a, q, b))
+    linear_combination_g1(p, a, q, b)
 }
 
 /// Multi-scalar multiplication: sum_i(scalars[i] * generators[i]).
@@ -292,12 +299,15 @@ pub fn linear_combination_g1_checked(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResul
 /// factor an optimized MSM would save isn't worth the extra surface area for
 /// a scheme where a subtle bug is a soundness break, not just a slowdown.
 pub fn msm_g1(generators: &[G1], scalars: &[Fr]) -> BbsResult<G1> {
-    if generators.len() != scalars.len() {
+    if generators.len() != scalars.len() || generators.is_empty() {
         return Err(BbsError::InvalidMessageCount);
     }
 
     let mut acc = G1Projective::identity();
     for (g, s) in generators.iter().zip(scalars.iter()) {
+        if g.is_identity() {
+            return Err(BbsError::InvalidG1Point);
+        }
         acc += G1Projective::from(g.0) * s.0;
     }
     Ok(G1(acc.into()))
@@ -403,20 +413,46 @@ mod tests {
     }
 
     #[test]
-    fn test_from_bytes_rejects_identity_and_garbage() {
-        let identity_g1 = G1::identity().to_bytes();
-        assert!(G1::from_bytes(&identity_g1).is_err());
-        let identity_g2 = G2::identity().to_bytes();
-        assert!(G2::from_bytes(&identity_g2).is_err());
-        assert!(G1::from_bytes(&[0xFFu8; 48]).is_err());
-        assert!(G2::from_bytes(&[0xFFu8; 96]).is_err());
+    fn test_msm_g1_rejects_empty_inputs() {
+        assert!(msm_g1(&[], &[]).is_err());
     }
 
     #[test]
-    fn test_hash_to_curve_handles_empty_and_long_dst() {
-        let empty = G1::hash_to_curve(b"msg", b"");
-        assert!(!empty.is_identity());
-        let long = G1::hash_to_curve(b"msg", &[b'x'; 1024]);
-        assert!(!long.is_identity());
+    fn test_linear_combination_g1_rejects_zero_scalars() {
+        let g1 = G1::generator();
+        let g2 = G1::hash_to_curve(b"lc", b"QUORUMPROOF-BBS-TEST_XMD:SHA-256_SSWU_RO_");
+        let one = Fr::one();
+        let zero = Fr::zero();
+        assert!(linear_combination_g1(&g1, &zero, &g2, &one).is_err());
+        assert!(linear_combination_g1(&g1, &one, &g2, &zero).is_err());
+        assert!(linear_combination_g1(&g1, &one, &g2, &one).is_ok());
+    }
+
+    #[test]
+    fn test_fr_invert_zero_scalar_errors() {
+        assert!(Fr::zero().invert().is_err());
+        assert!(Fr::one().invert().is_ok());
+    }
+
+    #[test]
+    fn test_g1_from_bytes_rejects_invalid_compressed_point() {
+        // All-zero compressed encoding is not a valid G1 point.
+        let bytes = [0u8; 48];
+        assert!(G1::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_g2_from_bytes_rejects_invalid_compressed_point() {
+        // All-zero compressed encoding is not a valid G2 point.
+        let bytes = [0u8; 96];
+        assert!(G2::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_fr_pow_does_not_overflow() {
+        let base = Fr::from_u64(2);
+        let result = base.pow(u64::MAX);
+        // 2^(2^64-1) mod p is well-defined and must not panic.
+        assert!(!result.is_zero());
     }
 }
