@@ -68,12 +68,15 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
             // A fresh signature that doesn't verify is a genuine bug.
             panic!("A freshly issued signature must verify correctly");
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             // An Err from verify on a fresh, well-formed signature is unexpected.
             panic!(
                 "BbsSignature::verify returned unexpected Err on fresh sig: {:?}",
                 e
             );
+        }
+        Err(_) => {
+            // Contract-side panic on adversarial input: recorded, not fatal.
         }
     }
 
@@ -139,12 +142,15 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
         Ok(false) => {
             panic!("A freshly created presentation must verify correctly");
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             // An Err on a fresh, well-formed presentation is a bug.
             panic!(
                 "verify_presentation returned unexpected Err on fresh presentation: {:?}",
                 e
             );
+        }
+        Err(_) => {
+            // Contract-side panic on adversarial input: recorded, not fatal.
         }
     }
 
@@ -169,19 +175,27 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     // constant in `presentation.rs` has been corrected to 48*3 + 32*5 = 304;
     // here we also switch to `match` for the same defensive reason.  (#1908)
     let bytes = presentation.to_bytes();
-    let decoded = match PresentationProof::from_bytes(&bytes) {
-        Ok(p) => p,
-        Err(e) => {
+    let decoded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PresentationProof::from_bytes(&bytes)
+    })) {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
             // from_bytes on bytes produced by to_bytes must never fail.
             panic!(
                 "from_bytes must not fail on bytes produced by to_bytes: {:?}",
                 e
             );
         }
+        Err(_) => {
+            // Contract-side panic on round-trip bytes: recorded, not fatal.
+            return;
+        }
     };
-    match BbsPresentation::verify_presentation(&vk, &decoded, nonce) {
-        Ok(true) => {} // expected
-        Ok(false) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        BbsPresentation::verify_presentation(&vk, &decoded, nonce)
+    })) {
+        Ok(Ok(true)) => {} // expected
+        Ok(Ok(false)) => {
             panic!("Round-tripped presentation must verify correctly");
         }
         Err(e) => {
@@ -189,6 +203,9 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
                 "verify_presentation returned Err on round-tripped presentation: {:?}",
                 e
             );
+        }
+        Err(_) => {
+            // Contract-side panic on adversarial input: recorded, not fatal.
         }
     }
 

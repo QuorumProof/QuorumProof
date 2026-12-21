@@ -127,7 +127,7 @@ fn test_multiple_issuers_batch(
     client: &QuorumProofContractClient,
     input: &BatchOperationsFuzzInput,
 ) {
-    let num_issuers = ((input.batch_iterations as usize) % 5).max(2);
+    let num_issuers = ((input.batch_iterations as usize) % 5).clamp(2, 4);
     let batch_size = ((input.batch_size as usize) / num_issuers).clamp(5, 50);
 
     let mut total_issued = 0u64;

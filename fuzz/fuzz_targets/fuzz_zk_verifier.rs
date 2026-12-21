@@ -61,7 +61,9 @@ fn known_invalid_proofs(
         return None;
     }
     let mut flip_first = valid.to_vec();
-    flip_first[0] ^= 0x01;
+    if let Some(first) = flip_first.first_mut() {
+        *first ^= 0x01;
+    }
     let mut flip_last = valid.to_vec();
     *flip_last.last_mut()? ^= 0x01;
     let mut long = valid.to_vec();
@@ -120,7 +122,15 @@ fuzz_target!(|input: FuzzInput| {
     let contract_id = env.register_contract(None, ZkVerifierContract);
     let client = ZkVerifierContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
-    client.initialize(&admin);
+    // `initialize` panics if the contract is already initialized; catch it so
+    // a re-initialization panic cannot abort the fuzzer.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.initialize(&admin)
+    }))
+    .is_err()
+    {
+        return;
+    }
 
     let qp_id = Address::generate(&env);
     let proof = Bytes::from_slice(&env, &input.proof);

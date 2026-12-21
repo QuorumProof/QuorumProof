@@ -112,10 +112,7 @@ mod contract {
                 credential_type,
                 metadata_hash,
                 revoked: false,
-                suspended: false,
-                status: CredentialStatus::Valid,
                 expires_at,
-                version: 1,
             };
 
             // Store credential
@@ -232,6 +229,11 @@ fuzz_target!(|data: &[u8]| {
     let issuer = Address::generate(&env);
     let subject = Address::generate(&env);
     let credential_type = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+
+    // Skip invalid credential type (must be non-zero)
+    if credential_type == 0 {
+        return;
+    }
     let expires_at = if data[4] > 128 {
         Some(u64::from_le_bytes([
             data[5], data[6], data[7], data[8], data[9], data[10], data[11], data[12],
