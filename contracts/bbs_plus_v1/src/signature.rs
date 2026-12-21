@@ -84,6 +84,7 @@ impl VerifyingKey {
     /// same generators, so any verifier can regenerate them independently
     /// from public information -- no generator transport/storage needed.
     pub fn derive(public_key: G2, context_id: &[u8], message_count: u32) -> BbsResult<Self> {
+        // Zero is allowed: `AccumulatorKey::generate` derives a 0-message key.
         if message_count > crate::MAX_MESSAGES_PER_CREDENTIAL {
             return Err(BbsError::InvalidMessageCount);
         }

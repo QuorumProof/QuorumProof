@@ -66,6 +66,7 @@ mod contract {
     pub enum DataKey {
         Credential(u64),
         CredentialCount,
+        Nonce(u64),
     }
 
     #[contract]
@@ -124,6 +125,9 @@ mod contract {
             env.storage()
                 .persistent()
                 .set(&DataKey::CredentialCount, &id);
+            env.storage()
+                .persistent()
+                .set(&DataKey::Nonce(_nonce), &true);
 
             Ok(id)
         }
@@ -269,4 +273,57 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(cred.version, 1);
         }
     }
+
+    // Duplicate nonce must return a structured error, not panic
+    let _ = client.issue_credential(&issuer, &subject, &credential_type, &metadata_hash, &expires_at, &0u64);
+
+    // Batch issuance must never panic on arbitrary input
+    let mut hashes = soroban_sdk::Vec::new(&env);
+    hashes.push_back(metadata_hash.clone());
+    let _ = client.issue_batch(&issuer, &subject, &credential_type, &hashes, &expires_at, &1u64);
+
+    // Missing credential must return CredentialNotFound, not panic
+    let _ = client.get_credential(&u64::MAX);
 });
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn minimized_crash_input_does_not_panic() {
+        // Minimized input from fuzz_batch_operations crash (#2090)
+        let data: &[u8] = &[0u8; 32];
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let issuer = Address::generate(&env);
+        let subject = Address::generate(&env);
+        let metadata_hash = Bytes::from_slice(&env, &data[13..]);
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+
+        // Duplicate nonce returns DuplicateRequest instead of panicking
+        assert!(client
+            .issue_credential(&issuer, &subject, &0u32, &metadata_hash, &None, &0u64)
+            .is_ok());
+        assert_eq!(
+            client.issue_credential(&issuer, &subject, &0u32, &metadata_hash, &None, &0u64),
+            Err(contract::ContractError::DuplicateRequest)
+        );
+
+        // Missing credential returns CredentialNotFound
+        assert_eq!(
+            client.get_credential(&u64::MAX),
+            Err(contract::ContractError::CredentialNotFound)
+        );
+
+        // Batch issuance with duplicate nonces returns structured error
+        let mut hashes = soroban_sdk::Vec::new(&env);
+        hashes.push_back(metadata_hash.clone());
+        assert_eq!(
+            client.issue_batch(&issuer, &subject, &0u32, &hashes, &None, &0u64),
+            Err(contract::ContractError::DuplicateRequest)
+        );
+    }
+}

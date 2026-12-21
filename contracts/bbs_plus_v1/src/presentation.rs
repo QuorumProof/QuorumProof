@@ -303,6 +303,13 @@ impl BbsPresentation {
 
         let l = u32::try_from(messages.len()).map_err(|_| BbsError::InvalidMessageCount)?;
         let hidden_indices: Vec<u32> = (0..l).filter(|i| !revealed_indices.contains(i)).collect();
+        // Guard against duplicate revealed indices: they would otherwise be
+        // counted as revealed while also being excluded from `hidden_indices`,
+        // producing a proof whose revealed/hidden sets do not partition the
+        // message vector.
+        if revealed_indices.len() as u32 != l - hidden_indices.len() as u32 {
+            return Err(BbsError::InvalidProofStructure);
+        }
 
         let rnd = sample_randomness(rng, &hidden_indices);
 
