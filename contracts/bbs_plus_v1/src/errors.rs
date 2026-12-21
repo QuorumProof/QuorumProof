@@ -23,6 +23,8 @@ pub enum BbsError {
     CurveArithmeticError,
     ProofCompositionError,
     InvalidInputLength,
+    /// Caller-supplied input rejected; the payload says why (used by `lib.rs`).
+    InvalidInput(&'static str),
     ArithmeticOverflow,
     InvalidEncoding,
     OutOfBounds,
@@ -54,6 +56,7 @@ impl fmt::Display for BbsError {
             BbsError::CurveArithmeticError => write!(f, "Curve arithmetic error"),
             BbsError::ProofCompositionError => write!(f, "Proof composition error"),
             BbsError::InvalidInputLength => write!(f, "Invalid input length"),
+            BbsError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
             BbsError::ArithmeticOverflow => write!(f, "Arithmetic overflow"),
             BbsError::InvalidEncoding => write!(f, "Invalid encoding"),
             BbsError::OutOfBounds => write!(f, "Index out of bounds"),
