@@ -148,7 +148,7 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
         }
     }
 
-    // ── 8. Presentation rejects a different nonce ────────────────────────────
+    // ── 8. Presentation with a different nonce ───────────────────────────────
     let wrong_nonce = b"wrong-nonce-should-fail";
     if wrong_nonce != nonce {
         match BbsPresentation::verify_presentation(&vk, &presentation, wrong_nonce) {

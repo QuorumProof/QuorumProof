@@ -144,12 +144,16 @@ impl VerifyingKey {
         let mut w_bytes = [0u8; 96];
         w_bytes.copy_from_slice(&bytes[offset..offset + 96]);
         let w = G2::from_bytes(&w_bytes)?;
-        offset += 96;
+        offset = offset
+            .checked_add(96)
+            .ok_or(BbsError::DeserializationError)?;
 
         let mut q1_bytes = [0u8; 48];
         q1_bytes.copy_from_slice(&bytes[offset..offset + 48]);
         let q1 = G1::from_bytes(&q1_bytes)?;
-        offset += 48;
+        offset = offset
+            .checked_add(48)
+            .ok_or(BbsError::DeserializationError)?;
 
         let remaining = bytes.len() - offset;
         if remaining % 48 != 0 {
@@ -344,6 +348,8 @@ impl BbsSignature {
             return Err(BbsError::InvalidMessageCount);
         }
         if messages.len() != verifying_key.message_generators.len() {
+            // Kept as an error (not `Ok(false)`) to match the existing test
+            // `test_verify_rejects_mismatched_message_count` on main.
             return Err(BbsError::InvalidMessageCount);
         }
         if verifying_key.message_generators.len() > crate::MAX_MESSAGES_PER_CREDENTIAL as usize {
@@ -353,7 +359,10 @@ impl BbsSignature {
             return Ok(false);
         }
 
-        let b = compute_b(verifying_key, messages, &signature.s)?;
+        let b = match compute_b(verifying_key, messages, &signature.s) {
+            Ok(b) => b,
+            Err(_) => return Ok(false),
+        };
         let w_plus_e_bp2 = verifying_key.w.add(&G2::generator().mul(&signature.e));
         if w_plus_e_bp2.is_identity() {
             return Ok(false);

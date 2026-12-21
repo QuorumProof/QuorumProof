@@ -25,3 +25,17 @@ proptest = { version = "1.6.0", default-features = false, features = ["std"] }
 
 [features]
 testutils = ["soroban-sdk/testutils"]
+
+# Fuzzing targets for this crate are built with `cargo +nightly fuzz` from the
+# `fuzz/` workspace; they depend on this crate as an rlib and exercise the
+# verification entry points with arbitrary proof / public-input bytes.
+# Malformed inputs must never panic (see #2091): all parsing paths return
+# `Result`/`false` instead of unwrapping.
+[profile.release]
+panic = "abort"
+overflow-checks = true
+debug-assertions = false
+lto = true
+codegen-units = 1
+opt-level = "z"
+strip = "symbols"

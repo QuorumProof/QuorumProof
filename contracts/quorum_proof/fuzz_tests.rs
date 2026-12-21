@@ -15,6 +15,17 @@ mod contract {
     pub enum ContractError {
         CredentialNotFound = 1,
         InvalidInput = 2,
+        Overflow = 3,
+    }
+
+    #[contracttype]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum CredentialStatus {
+        Valid = 0,
+        Suspended = 1,
+        Revoked = 2,
+        Expired = 3,
     }
 
     #[contracttype]
@@ -63,16 +74,22 @@ mod contract {
             _nonce: u64,
         ) -> Result<u64, ContractError> {
             // Validate inputs
-            if metadata_hash.is_empty() {
+            if metadata_hash.is_empty() || credential_type == 0 {
                 return Err(ContractError::InvalidInput);
             }
 
-            // Get next credential ID
+            // Reject already-expired credentials at issuance time
+            if let Some(exp) = expires_at {
+                if exp <= env.ledger().timestamp() {
+                    return Err(ContractError::InvalidInput);
+                }
+            }
+
+            // Get next credential ID using checked arithmetic
             let count: u64 = env
                 .storage()
                 .persistent()
                 .get(&DataKey::CredentialCount)
-                .unwrap_or(Ok(0))
                 .unwrap_or(0);
 
             let id = count.checked_add(1).ok_or(ContractError::InvalidInput)?;
@@ -111,6 +128,85 @@ mod contract {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zero_credential_type() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+        let issuer = Address::generate(&env);
+        let subject = Address::generate(&env);
+        let metadata_hash = Bytes::from_slice(&env, &[1u8, 2, 3]);
+        let res = client.issue_credential(&issuer, &subject, &0u32, &metadata_hash, &None, &0u64);
+        assert_eq!(res, Err(contract::ContractError::InvalidInput));
+    }
+
+    #[test]
+    fn rejects_already_expired_credential() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+        let issuer = Address::generate(&env);
+        let subject = Address::generate(&env);
+        let metadata_hash = Bytes::from_slice(&env, &[1u8, 2, 3]);
+        let res = client.issue_credential(
+            &issuer,
+            &subject,
+            &1u32,
+            &metadata_hash,
+            &Some(0u64),
+            &0u64,
+        );
+        assert_eq!(res, Err(contract::ContractError::InvalidInput));
+    }
+
+    #[test]
+    fn rejects_empty_metadata_hash() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+        let issuer = Address::generate(&env);
+        let subject = Address::generate(&env);
+        let metadata_hash = Bytes::new(&env);
+        let res = client.issue_credential(&issuer, &subject, &1u32, &metadata_hash, &None, &0u64);
+        assert_eq!(res, Err(contract::ContractError::InvalidInput));
+    }
+
+    #[test]
+    fn handles_count_overflow() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&contract::DataKey::CredentialCount, &u64::MAX);
+        });
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+        let issuer = Address::generate(&env);
+        let subject = Address::generate(&env);
+        let metadata_hash = Bytes::from_slice(&env, &[1u8, 2, 3]);
+        let res = client.issue_credential(&issuer, &subject, &1u32, &metadata_hash, &None, &0u64);
+        assert_eq!(res, Err(contract::ContractError::Overflow));
+    }
+
+    #[test]
+    fn get_missing_credential_returns_error() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, contract::QuorumProofContract);
+        let client = contract::QuorumProofContractClient::new(&env, &contract_id);
+        let res = client.get_credential(&42u64);
+        assert_eq!(res, Err(contract::ContractError::CredentialNotFound));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     if data.len() < 32 {
         return; // Need minimum data for fuzzing
@@ -136,6 +232,11 @@ fuzz_target!(|data: &[u8]| {
 
     // Skip if metadata is empty (invalid)
     if metadata_hash.is_empty() {
+        return;
+    }
+
+    // Skip invalid credential types (must be >= 1)
+    if credential_type == 0 {
         return;
     }
 

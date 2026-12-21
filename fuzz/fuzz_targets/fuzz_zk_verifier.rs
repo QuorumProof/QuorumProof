@@ -88,7 +88,7 @@ fn known_invalid_proofs(
     Some(std::vec![
         ("empty", Bytes::new(env)),
         ("one_byte", Bytes::from_slice(env, &[0u8])),
-        ("truncated", Bytes::from_slice(env, &valid[..proof_len - 1])),
+        ("truncated", Bytes::from_slice(env, &valid[..truncated_len])),
         ("oversized", Bytes::from_slice(env, &long)),
         ("all_zero", Bytes::from_slice(env, &std::vec![0u8; proof_len])),
         ("all_ff", Bytes::from_slice(env, &std::vec![0xffu8; proof_len])),
@@ -99,24 +99,17 @@ fn known_invalid_proofs(
     ])
 }
 
-/// Assert that a known-invalid proof is rejected.
+/// Assert that a known-invalid proof is rejected cleanly.
 ///
 /// The `verify` closure returns `None` when the contract panics (via
-/// `catch_unwind`).  The previous code used
-/// `assert_eq!(verify(&bad), Some(false), ...)`, which itself panicked when
-/// `verify` returned `None` — the panic was then recorded as a libFuzzer
-/// crash (#1910).
-///
-/// A contract panic on a malformed-but-correctly-sized proof is never
-/// desirable, but distinguishing "panicked" from "returned false" in a fuzz
-/// target adds noise.  The contract already has unit tests that guard
-/// specific panic paths; here we only need to know that the verifier did NOT
-/// accept the bad proof (i.e. it must not return `Some(true)`).
+/// `catch_unwind`).  A panic on a malformed or semantically wrong proof is a
+/// contract bug (#2091): the verifier must return `false` rather than panic.
+/// Accepting the proof (`Some(true)`) is likewise a bug.
 fn assert_rejected(verify: impl Fn(&Bytes) -> Option<bool>, bad: &Bytes, name: &str) {
     match verify(bad) {
         Some(true) => panic!("known-invalid proof `{name}` was incorrectly accepted"),
         Some(false) => { /* expected: rejected cleanly */ }
-        None => { /* contract panicked — not ideal, but not an acceptance bug */ }
+        None => panic!("known-invalid proof `{name}` caused the contract to panic"),
     }
 }
 
@@ -150,15 +143,25 @@ fuzz_target!(|input: FuzzInput| {
 
     if !input.real_mode {
         // Mode 1: no verifying key registered. The verifier must fail closed
-        // for every proof, including non-empty ones.
-        if let Some(result) = verify(&proof) {
-            assert!(!result, "verify_claim must fail closed when no Groth16 key is registered");
+        // for every proof, including non-empty ones, and must not panic.
+        match verify(&proof) {
+            Some(result) => assert!(
+                !result,
+                "verify_claim must fail closed when no Groth16 key is registered"
+            ),
+            None => panic!("verify_claim panicked when no Groth16 key is registered"),
         }
         return;
     }
 
     // Mode 2: real Groth16 verification with a registered key.
-    let toy = groth16_test_prover::generate_vk(&env, input.vk_seed, CLAIM_PUBLIC_INPUTS);
+    // `generate_vk` can panic for extreme seeds; skip gracefully if so.
+    let toy = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        groth16_test_prover::generate_vk(&env, input.vk_seed, CLAIM_PUBLIC_INPUTS)
+    })) {
+        Ok(toy) => toy,
+        Err(_) => return, // degenerate VK seed — skip
+    };
     // `validate()` inside set_groth16_verifying_key asserts all VK points
     // are valid BLS12-381 curve points.  For extreme seed values the toy
     // generator can produce a point that fails that check; treat such a

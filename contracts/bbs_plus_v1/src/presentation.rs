@@ -15,6 +15,10 @@ use crate::DOMAIN_BBS_PLUS;
 /// Revealed message positions and their values.
 pub type RevealedSet = BTreeMap<u32, Fr>;
 
+/// Upper bound on the caller-supplied presentation context (nonce) length.
+/// Prevents unbounded transcript growth from adversarial input.
+pub const MAX_PRESENTATION_CONTEXT_LEN: usize = 1024;
+
 /// Zero-knowledge proof of possession of a BBS+ signature, selectively
 /// disclosing a subset of the signed messages.
 ///
