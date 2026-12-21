@@ -8,7 +8,7 @@ import { logger } from './logger.js';
  *
  * Spans are kept in a bounded local cache for fast in-process lookups and are
  * written to a durable SpanStore when they end. The Postgres store
- * (`trace_spans`, migration 0012) survives restarts and is shared by every
+ * (`trace_spans`, migration 0013) survives restarts and is shared by every
  * replica, so `loadTrace`/`loadSpan` return spans recorded by any instance.
  * Writes are queued and bounded so a slow database cannot stall requests.
  */

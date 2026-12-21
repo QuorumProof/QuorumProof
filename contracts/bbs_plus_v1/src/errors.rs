@@ -22,6 +22,15 @@ pub enum BbsError {
     RevocationCheckFailed,
     CurveArithmeticError,
     ProofCompositionError,
+    InvalidInputLength,
+    /// Caller-supplied input rejected; the payload says why (used by `lib.rs`).
+    InvalidInput(&'static str),
+    ArithmeticOverflow,
+    InvalidEncoding,
+    OutOfBounds,
+    UnexpectedEndOfInput,
+    InvalidGeneratorCount,
+    InconsistentIndexSets,
 }
 
 impl fmt::Display for BbsError {
@@ -46,6 +55,14 @@ impl fmt::Display for BbsError {
             BbsError::RevocationCheckFailed => write!(f, "Revocation check failed"),
             BbsError::CurveArithmeticError => write!(f, "Curve arithmetic error"),
             BbsError::ProofCompositionError => write!(f, "Proof composition error"),
+            BbsError::InvalidInputLength => write!(f, "Invalid input length"),
+            BbsError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            BbsError::ArithmeticOverflow => write!(f, "Arithmetic overflow"),
+            BbsError::InvalidEncoding => write!(f, "Invalid encoding"),
+            BbsError::OutOfBounds => write!(f, "Index out of bounds"),
+            BbsError::UnexpectedEndOfInput => write!(f, "Unexpected end of input"),
+            BbsError::InvalidGeneratorCount => write!(f, "Invalid generator count"),
+            BbsError::InconsistentIndexSets => write!(f, "Inconsistent revealed/hidden index sets"),
         }
     }
 }

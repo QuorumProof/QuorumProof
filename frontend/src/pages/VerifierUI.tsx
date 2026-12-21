@@ -12,6 +12,7 @@ import type { Credential } from '../lib/contracts/quorumProof';
 import { decodeMetadataHash, CONTRACT_ID, RPC_URL, NETWORK } from '../stellar';
 import { credTypeLabel, formatTimestamp, formatAddress } from '../lib/credentialUtils';
 import { DEFAULT_SLICE_ID } from './Verify.utils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 interface VerifyResult {
   credential: Credential;
@@ -376,7 +377,7 @@ export default function VerifierUI() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

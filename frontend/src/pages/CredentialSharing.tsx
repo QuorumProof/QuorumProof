@@ -9,29 +9,22 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useWallet } from '../hooks';
 import { generateShareLink, bytesToHex } from '../stellar';
+import {
+  loadStoredShareTokens,
+  saveStoredShareTokens,
+  type SharePermission,
+  type ShareToken,
+} from '../lib/shareTokenStorage';
+import {
+  ACCESS_LOG_MAX_ENTRIES,
+  loadAccessLog,
+  saveAccessLog,
+  type AccessLogEntry,
+} from '../lib/accessLogStorage';
+
+export type { SharePermission } from '../lib/shareTokenStorage';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
-
-export type SharePermission = 'read-only' | 'proof-only' | 'full';
-
-interface ShareToken {
-  id: string;
-  credentialId: string;
-  permission: SharePermission;
-  expiresAt: number; // unix ms
-  link: string;
-  qrDataUrl: string | null;
-  createdAt: number;
-  revoked: boolean;
-}
-
-interface AccessLogEntry {
-  tokenId: string;
-  credentialId: string;
-  accessedAt: number;
-  permission: SharePermission;
-  verifier: string;
-}
 
 const PERMISSION_LABELS: Record<SharePermission, { label: string; desc: string }> = {
   'read-only':   { label: 'Read-only',   desc: 'View credential metadata only' },
@@ -46,8 +39,6 @@ const EXPIRY_OPTIONS = [
   { hours: 168,  label: '7 days' },
 ];
 
-const STORAGE_KEY = 'qp_share_tokens';
-const LOG_KEY = 'qp_access_log';
 
 // ── QR code via api.qrserver.com (no extra dependency) ───────────────────────────
 function qrUrl(data: string): string {
@@ -55,18 +46,6 @@ function qrUrl(data: string): string {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-function loadTokens(): ShareToken[] {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]'); } catch { return []; }
-}
-function saveTokens(tokens: ShareToken[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
-}
-function loadLog(): AccessLogEntry[] {
-  try { return JSON.parse(localStorage.getItem(LOG_KEY) ?? '[]'); } catch { return []; }
-}
-function saveLog(log: AccessLogEntry[]) {
-  localStorage.setItem(LOG_KEY, JSON.stringify(log));
-}
 
 // ── Component ─────────────────────────────────────────────────────────────────
 export default function CredentialSharing() {
@@ -88,8 +67,9 @@ export default function CredentialSharing() {
   const [accessLog, setAccessLog] = useState<AccessLogEntry[]>([]);
 
   useEffect(() => {
-    setTokens(loadTokens());
-    setAccessLog(loadLog());
+    // Links are not stored, so restored tokens can be revoked but not copied.
+    setTokens(loadStoredShareTokens().map((t) => ({ ...t, link: null, qrDataUrl: null })));
+    setAccessLog(loadAccessLog());
   }, []);
 
   // Simulate an access log entry when a link is copied (demo behaviour)
@@ -101,9 +81,11 @@ export default function CredentialSharing() {
       permission: token.permission,
       verifier: 'self (link copied)',
     };
-    const updated = [entry, ...loadLog()].slice(0, 200);
-    saveLog(updated);
-    setAccessLog(updated);
+    setAccessLog((prev) => {
+      const updated = [entry, ...prev].slice(0, ACCESS_LOG_MAX_ENTRIES);
+      saveAccessLog(updated);
+      return updated;
+    });
   }, []);
 
   async function handleGenerate() {
@@ -116,7 +98,8 @@ export default function CredentialSharing() {
       const hex = bytesToHex(tokenBytes);
       const link = `${window.location.origin}/verify?token=${hex}&perm=${permission}`;
       const token: ShareToken = {
-        id: hex.slice(0, 16),
+        // Random ID: deriving it from the token would leak part of the bearer secret.
+        id: crypto.randomUUID(),
         credentialId: credentialId.trim(),
         permission,
         expiresAt: Date.now() + expiryHours * 3600 * 1000,
@@ -127,7 +110,7 @@ export default function CredentialSharing() {
       };
       const updated = [token, ...tokens];
       setTokens(updated);
-      saveTokens(updated);
+      saveStoredShareTokens(updated);
     } catch (err: unknown) {
       setGenError(err instanceof Error ? err.message : 'Failed to generate share token.');
     } finally {
@@ -138,10 +121,11 @@ export default function CredentialSharing() {
   function handleRevoke(tokenId: string) {
     const updated = tokens.map((t) => t.id === tokenId ? { ...t, revoked: true } : t);
     setTokens(updated);
-    saveTokens(updated);
+    saveStoredShareTokens(updated);
   }
 
   function handleCopy(token: ShareToken) {
+    if (!token.link) return;
     navigator.clipboard.writeText(token.link).then(() => {
       setCopiedId(token.id);
       setTimeout(() => setCopiedId(null), 2000);
@@ -300,13 +284,16 @@ export default function CredentialSharing() {
             <span className="detail-card__title">ACCESS LOG</span>
             <button
               className="btn btn--ghost btn--sm"
-              onClick={() => { saveLog([]); setAccessLog([]); }}
+              onClick={() => { saveAccessLog([]); setAccessLog([]); }}
               aria-label="Clear access log"
             >
               🗑 Clear
             </button>
           </div>
           <div className="detail-card__body">
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              Stored only in this browser on this device. Keeps the {ACCESS_LOG_MAX_ENTRIES} most recent events.
+            </p>
             {accessLog.length === 0 ? (
               <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No access events recorded yet.</p>
             ) : (
@@ -383,6 +370,12 @@ function TokenCard({ token, copied, onCopy, onRevoke, disabled }: TokenCardProps
         </div>
 
         {/* QR code */}
+        {!disabled && !token.link && (
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>
+            Link not stored on this device. Generate a new token to share again.
+          </p>
+        )}
+
         {!disabled && token.qrDataUrl && (
           <div style={{ textAlign: 'center', margin: '12px 0' }}>
             <img
@@ -397,13 +390,15 @@ function TokenCard({ token, copied, onCopy, onRevoke, disabled }: TokenCardProps
 
         {!disabled && (
           <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <button
-              className="btn btn--sm btn--ghost"
-              onClick={onCopy}
-              aria-label="Copy share link"
-            >
-              {copied ? '✅ Copied' : '📋 Copy link'}
-            </button>
+            {token.link && (
+              <button
+                className="btn btn--sm btn--ghost"
+                onClick={onCopy}
+                aria-label="Copy share link"
+              >
+                {copied ? '✅ Copied' : '📋 Copy link'}
+              </button>
+            )}
             <button
               className="btn btn--sm btn--ghost"
               onClick={onRevoke}

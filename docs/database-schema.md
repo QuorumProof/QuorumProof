@@ -41,6 +41,11 @@ erDiagram
         TIMESTAMPTZ expires_at
         TIMESTAMPTZ completed_at
     }
+    attestor_availability {
+        TEXT attestor_id PK
+        JSONB record
+        TIMESTAMPTZ updated_at
+    }
     audit_trail_summary {
         SERIAL id PK
         BIGINT credential_id UK
@@ -371,7 +376,8 @@ erDiagram
 |---|---|---|---|
 | `api_key_usage` | 5 | 1 | `0002_api_keys.up.sql` |
 | `api_keys` | 7 | 0 | `0002_api_keys.up.sql` |
-| `atomic_swaps` | 11 | 0 | `0011_atomic_swaps.up.sql` |
+| `atomic_swaps` | 11 | 0 | `0012_atomic_swaps.up.sql` |
+| `attestor_availability` | 3 | 0 | `0011_attestor_availability.up.sql` |
 | `audit_trail_summary` | 9 | 0 | `0009_audit_trail.up.sql` |
 | `auth_audit_log` | 8 | 0 | `0005_auth_audit.up.sql` |
 | `bbs_credentials` | 8 | 0 | `0010_bbs_credentials.up.sql` |
@@ -400,7 +406,7 @@ erDiagram
 | `tier_benefits` | 5 | 0 | `0007_credential_tiers.up.sql` |
 | `tier_progression_rules` | 7 | 0 | `0007_credential_tiering.up.sql` |
 | `tier_requirements` | 5 | 0 | `0007_credential_tiers.up.sql` |
-| `trace_spans` | 11 | 0 | `0012_trace_spans.up.sql` |
+| `trace_spans` | 11 | 0 | `0013_trace_spans.up.sql` |
 | `users` | 6 | 0 | `0004_users.up.sql` |
 | `verification_services` | 5 | 0 | `0010_verification_services.up.sql` |
 | `webhook_deliveries` | 13 | 1 | `0006_webhooks.up.sql` |

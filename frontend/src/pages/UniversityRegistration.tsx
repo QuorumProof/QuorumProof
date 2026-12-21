@@ -2,6 +2,7 @@ import { useMemo, useState, useRef } from 'react';
 import { Navbar } from '../components/Navbar';
 import { useWallet, useFormAutosave } from '../hooks';
 import { formatAddress } from '../lib/credentialUtils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 interface StudentRow {
   studentId: string;
@@ -535,7 +536,7 @@ export default function UniversityRegistration() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

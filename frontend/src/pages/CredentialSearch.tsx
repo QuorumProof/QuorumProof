@@ -10,6 +10,7 @@ import { credTypeLabel, formatTimestamp, formatAddress } from '../lib/credential
 import { exportCredentials } from '../lib/exportUtils';
 import { applyFilters } from './CredentialSearch.utils';
 import type { SearchFilters, SearchResult, CredentialStatus } from './CredentialSearch.utils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 const EMPTY_FILTERS: SearchFilters = {
   subject: '',
@@ -300,7 +301,7 @@ export default function CredentialSearch() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

@@ -4,7 +4,7 @@
  * Implements a trustless exchange mechanism for credentials between parties
  * using atomic swap protocol with lock/unlock mechanism and state machine.
  *
- * Swap records are stored in Postgres (`atomic_swaps`, migration 0011) so that
+ * Swap records are stored in Postgres (`atomic_swaps`, migration 0012) so that
  * they survive restarts and are shared between API replicas. Every state
  * transition runs inside a transaction that locks the swap row, so a crash
  * cannot leave a half-applied update, and two replicas cannot both move the
