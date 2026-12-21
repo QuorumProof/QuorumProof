@@ -28,6 +28,24 @@ erDiagram
         TIMESTAMPTZ created_at
         TIMESTAMPTZ last_used_at
     }
+    atomic_swaps {
+        TEXT swap_id PK
+        TEXT initiator_address
+        BIGINT initiator_credential_id
+        BOOLEAN initiator_locked
+        TEXT responder_address
+        BIGINT responder_credential_id
+        BOOLEAN responder_locked
+        TEXT state
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ expires_at
+        TIMESTAMPTZ completed_at
+    }
+    attestor_availability {
+        TEXT attestor_id PK
+        JSONB record
+        TIMESTAMPTZ updated_at
+    }
     audit_trail_summary {
         SERIAL id PK
         BIGINT credential_id UK
@@ -378,6 +396,19 @@ erDiagram
         INTEGER verification_time_ms
         TIMESTAMPTZ submitted_at
     }
+    trace_spans {
+        TEXT trace_id PK
+        TEXT span_id PK
+        TEXT parent_span_id
+        TEXT name
+        BIGINT start_time_ms
+        BIGINT end_time_ms
+        BIGINT duration_ms
+        TEXT status
+        JSONB attributes
+        JSONB events
+        TEXT error
+    }
     users {
         BIGSERIAL id PK
         TEXT user_id UK
@@ -430,6 +461,8 @@ erDiagram
 |---|---|---|---|
 | `api_key_usage` | 5 | 1 | `0002_api_keys.up.sql` |
 | `api_keys` | 7 | 0 | `0002_api_keys.up.sql` |
+| `atomic_swaps` | 11 | 0 | `0012_atomic_swaps.up.sql` |
+| `attestor_availability` | 3 | 0 | `0011_attestor_availability.up.sql` |
 | `audit_trail_summary` | 9 | 0 | `0009_audit_trail.up.sql` |
 | `auth_audit_log` | 8 | 0 | `0005_auth_audit.up.sql` |
 | `bbs_credentials` | 8 | 0 | `0010_bbs_credentials.up.sql` |
@@ -467,6 +500,7 @@ erDiagram
 | `tier_requirements` | 5 | 0 | `0007_credential_tiers.up.sql` |
 | `time_lock_puzzles` | 7 | 0 | `0012_time_lock_puzzles.up.sql` |
 | `time_lock_solutions` | 4 | 1 | `0012_time_lock_puzzles.up.sql` |
+| `trace_spans` | 11 | 0 | `0013_trace_spans.up.sql` |
 | `users` | 6 | 0 | `0004_users.up.sql` |
 | `verification_services` | 5 | 0 | `0010_verification_services.up.sql` |
 | `webhook_deliveries` | 13 | 1 | `0006_webhooks.up.sql` |

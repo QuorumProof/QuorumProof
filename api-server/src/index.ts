@@ -9,7 +9,7 @@ import { createHolderAttestationRouter } from './routes/holderAttestation.js';
 import { createEncryptedCredentialsRouter } from './routes/encryptedCredentials.js';
 import { createAuditRouter } from './routes/credentialAudit.js';
 import { createBulkOperationsRouter } from './routes/bulkOperations.js';
-import verifyRouter from './routes/verify.js';
+import { createVerifyRouter } from './routes/verify.js';
 import notificationsRouter from './routes/notifications.js';
 import analyticsRouter from './routes/analytics.js';
 import issuerAnalyticsRouter from './routes/issuerAnalytics.js';
@@ -34,26 +34,27 @@ import { createEventsRouter } from './routes/events.js';
 // #1309: Auto-generated OpenAPI docs (Swagger UI / ReDoc)
 import docsRouter from './routes/docs.js';
 import { createDashboardRouter } from './routes/dashboard.js';
+import { createDashboardSessionRouter } from './routes/dashboardSession.js';
 import { requireAuth } from './middleware/auth.js';
 import costsRouter from './routes/costs.js';
 import { getDefaultGasCostTracker } from './services/gasCostTracker.js';
+import { getDefaultProofMemoizationService } from './services/proofMemoization.js';
 import { cacheControl } from './middleware/cacheControl.js';
 import walletLinkRouter from './routes/walletLink.js';
 // #1303: CORS middleware
 import { createCorsFromEnv } from './middleware/cors.js';
+import { securityHeaders } from './middleware/securityHeaders.js';
 // #1304: Adaptive rate limiter
 import { createAdaptiveRateLimiter } from './middleware/adaptiveRateLimiter.js';
 // #1566: Concurrent request limiting
 import { getDefaultConcurrentRequestLimiter } from './middleware/concurrentRequestLimiter.js';
 // #1310: API versioning
 import { createApiVersionMiddleware } from './middleware/apiVersion.js';
-import { v1Compat } from './middleware/v1Compat.js';
-import v1Router from './routes/v1/index.js';
+import { mountV1Routes } from './routes/v1/index.js';
 import v2Router from './routes/v2/index.js';
 import { createRequestDeduplication } from './middleware/requestDeduplication.js';
 import { apiMeteringMiddleware, getApiMeteringPrometheus, getApiMeteringReport } from './middleware/apiMetering.js';
 import { rbac } from './middleware/rbac.js';
-import { requireAuth } from './middleware/auth.js';
 import { createDDoSProtection } from './middleware/ddosProtection.js';
 import { createRequestSigning } from './middleware/requestSigning.js';
 import { apiKeyRateLimiter } from './middleware/apiKeyRateLimit.js';
@@ -91,6 +92,8 @@ if (!Number.isSafeInteger(trustProxyHops) || trustProxyHops < 0) {
   throw new Error('TRUST_PROXY_HOPS must be a non-negative integer');
 }
 app.set('trust proxy', trustProxyHops);
+// Do not advertise the framework in responses.
+app.disable('x-powered-by');
 
 // #1311: Create the HTTP server early so the graceful shutdown service can
 // reference it before httpServer.listen() is called.
@@ -112,6 +115,10 @@ const connectionPool = createConnectionPool({
 // operators can tune it without a code change.
 const DRAIN_TIMEOUT_MS = parseInt(process.env.DRAIN_TIMEOUT_MS ?? '30000', 10);
 const gracefulShutdown = createGracefulShutdown(httpServer, { drainTimeoutMs: DRAIN_TIMEOUT_MS });
+
+// #2118: Security headers (HSTS, nosniff, frame and CSP policies) on every
+// response. Mounted before CORS so preflight and error responses carry them too.
+app.use(securityHeaders);
 
 // #1303: Apply CORS before all other middleware so preflight requests are handled
 // without requiring auth. Origins are configured via CORS_ALLOWED_ORIGINS env var.
@@ -227,7 +234,7 @@ app.use('/api/credentials', createHolderAttestationRouter()); // #1571 holder at
 app.use('/api/credentials', createEncryptedCredentialsRouter()); // #1572 threshold encryption
 app.use('/api/credentials', createAuditRouter()); // #1573 audit trail
 app.use('/api/bulk', createBulkOperationsRouter(sorobanClient)); // #1610 bounded bulk API operations
-app.use('/api/verify', verifyRouter);
+app.use('/api/verify', createVerifyRouter(sorobanClient));
 app.use('/api/graphql', createGraphqlRouter(sorobanClient)); // #1614 GraphQL query/subscription surface
 app.use('/api/credentials', shareLinksRouter); // #877 share links
 app.use('/api/credentials', consentRouter); // #881 consent management
@@ -251,6 +258,15 @@ app.use('/api/costs', costsRouter); // #1661 / #1996 gas cost reporting
 
 // #997 Credential Holder Dashboard API
 app.use('/api/me', requireAuth, createDashboardRouter(sorobanClient));
+// #2123: short-lived dashboard WebSocket tokens (replaces the build-time operator token)
+app.use('/api/dashboard', createDashboardSessionRouter());
+
+// #2124: API versioning. The version middleware sets req.apiVersion for
+// /api/vN/* paths and rejects unknown versions; v1 is mounted with the v1
+// response envelope and the same auth guards as its /api/* counterparts.
+// Mounted at the root: the middleware matches the full /api/vN path itself.
+app.use(createApiVersionMiddleware());
+mountV1Routes(app);
 
 // #1650: Multi-region failover status (mounted before /health so it is not
 // shadowed by the generic health router).
@@ -302,6 +318,12 @@ app.get('/metrics/rpc', (_req, res) => {
 app.get('/metrics/costs', (_req, res) => {
   res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
   res.send(getDefaultGasCostTracker().getMetricsPrometheus());
+});
+
+// #2132: proof memoization cache hit/miss/eviction counters and occupancy.
+app.get('/metrics/proof-memo', (_req, res) => {
+  res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+  res.send(getDefaultProofMemoizationService().getMetricsPrometheus());
 });
 
 app.get('/metrics/api', (_req, res) => {

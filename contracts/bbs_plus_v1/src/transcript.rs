@@ -4,7 +4,11 @@ extern crate alloc;
 use alloc::vec::Vec;
 use sha2::{Sha256, Digest};
 use crate::primitives::Fr;
-use crate::errors::BbsResult;
+use crate::errors::{BbsError, BbsResult};
+
+/// Maximum number of bytes a single `squeeze_bytes` call may request.
+/// Bounds allocation so fuzz-driven inputs cannot trigger huge allocations.
+pub const MAX_SQUEEZE_BYTES: usize = 1024;
 
 /// Fiat-Shamir transcript for generating challenges
 /// Uses SHA-256 and domain separation for cryptographic security
@@ -29,10 +33,11 @@ impl Transcript {
 
     /// Append labeled data to transcript
     pub fn append(&mut self, label: &[u8], data: &[u8]) {
-        // Length-encoding prevents collision attacks
-        self.hash_state.update(&(label.len() as u32).to_le_bytes());
+        // Length-encoding prevents collision attacks. Use 64-bit lengths so
+        // large labels/data cannot silently truncate (and collide) via `as u32`.
+        self.hash_state.update(&(label.len() as u64).to_le_bytes());
         self.hash_state.update(label);
-        self.hash_state.update(&(data.len() as u32).to_le_bytes());
+        self.hash_state.update(&(data.len() as u64).to_le_bytes());
         self.hash_state.update(data);
     }
 
@@ -64,14 +69,27 @@ impl Transcript {
         // squeeze_bytes resets hash_state as a side effect; squeeze on a
         // fork so squeeze_challenge stays non-destructive to `self`, same
         // as the old single-shot finalize() did.
-        let wide = self.fork().squeeze_bytes(64);
+        let wide = self.fork().squeeze_bytes(64)?;
         let mut challenge_bytes = [0u8; 64];
+        // `squeeze_bytes` guarantees exactly `length` bytes on success, but
+        // guard defensively so a mismatch can never panic here.
+        if wide.len() != challenge_bytes.len() {
+            return Err(BbsError::TranscriptError);
+        }
         challenge_bytes.copy_from_slice(&wide);
         Ok(Fr::from_bytes_wide(&challenge_bytes))
     }
 
-    /// Squeeze multiple bytes (for arbitrary challenge generation)
-    pub fn squeeze_bytes(&mut self, length: usize) -> Vec<u8> {
+    /// Squeeze multiple bytes (for arbitrary challenge generation).
+    ///
+    /// Returns an error for zero-length requests or requests exceeding
+    /// [`MAX_SQUEEZE_BYTES`] so fuzz-driven lengths cannot panic or cause
+    /// unbounded allocation.
+    pub fn squeeze_bytes(&mut self, length: usize) -> BbsResult<Vec<u8>> {
+        if length == 0 || length > MAX_SQUEEZE_BYTES {
+            return Err(BbsError::TranscriptError);
+        }
+
         let mut output = Vec::with_capacity(length);
         let mut hasher = Sha256::new();
         hasher.update(self.hash_state.finalize_reset());
@@ -84,7 +102,7 @@ impl Transcript {
         }
 
         output.truncate(length);
-        output
+        Ok(output)
     }
 
     /// Create independent instance for batch operations
@@ -145,7 +163,21 @@ mod tests {
     fn test_transcript_byte_squeezing() {
         let mut t = Transcript::new(b"test");
         t.append(b"data", b"test");
-        let bytes = t.squeeze_bytes(64);
+        let bytes = t.squeeze_bytes(64).unwrap();
         assert_eq!(bytes.len(), 64);
+    }
+
+    #[test]
+    fn test_transcript_squeeze_zero_length_errors() {
+        let mut t = Transcript::new(b"test");
+        assert!(t.squeeze_bytes(0).is_err());
+    }
+
+    #[test]
+    fn test_transcript_squeeze_oversized_errors() {
+        let mut t = Transcript::new(b"test");
+        assert!(t.squeeze_bytes(MAX_SQUEEZE_BYTES + 1).is_err());
+        assert!(t.squeeze_bytes(usize::MAX).is_err());
+        assert!(t.squeeze_bytes(MAX_SQUEEZE_BYTES).is_ok());
     }
 }

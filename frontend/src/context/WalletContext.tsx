@@ -6,6 +6,7 @@ import { detectAvailableWallets, getWalletAdapter } from '../wallets/registry';
 import { isConnected, isAllowed, setAllowed, getAddress } from '@stellar/freighter-api';
 import type { WalletState } from './WalletContextValue';
 import { WalletContext } from './WalletContextValue';
+import { clearAllAutosaveDrafts } from '../hooks/useFormAutosave';
 
 const STORAGE_KEY = 'quorum-proof-wallets';
 
@@ -184,7 +185,10 @@ export function WalletProvider({ children }: WalletProviderProps) {
   const disconnect = useCallback(() => {
     setWallets(prev => {
       const next = prev.filter((_, i) => i !== activeIndex);
-      if (next.length === 0) clearPersistedState();
+      if (next.length === 0) {
+        clearPersistedState();
+        clearAllAutosaveDrafts();
+      }
       return next;
     });
     setWalletTypes(prev => prev.filter((_, i) => i !== activeIndex));
@@ -216,7 +220,6 @@ export function WalletProvider({ children }: WalletProviderProps) {
     walletType,
     accountIndex,
     activeIndex,
-    accountIndex,
     isConnected: wallets.length > 0,
     hasFreighter,
     isInitializing,
