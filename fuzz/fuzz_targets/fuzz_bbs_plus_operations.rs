@@ -120,7 +120,7 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     let nonce: &[u8] = if input.nonce.is_empty() {
         b"default-nonce"
     } else {
-        &input.nonce
+        input.nonce.as_slice()
     };
     let nonce = nonce.get(..nonce.len().min(64)).unwrap_or(nonce);
 
@@ -190,7 +190,8 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     }
 
     // ── 10. Malformed bytes: from_bytes must return Err, never panic ─────────
-    let _ = PresentationProof::from_bytes(&input.corrupt_bytes);
+    // Adversarial input: any Ok/Err result is acceptable, only panics are bugs.
+    let _ = PresentationProof::from_bytes(input.corrupt_bytes.as_slice());
     let _ = PresentationProof::from_bytes(&[]);
 
     // ── 11. Malformed signature bytes: must not panic ────────────────────────

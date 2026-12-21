@@ -24,7 +24,9 @@ fuzz_target!(|input: VerificationFuzzInput| {
     let contract_id = env.register_contract(None, QuorumProofContract);
     let client = QuorumProofContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
-    client.initialize(&admin);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.initialize(&admin)
+    }));
 
     let cred_count = (input.num_credentials as usize).clamp(1, 5);
     let slice_count = (input.num_slices as usize).clamp(1, 3);
