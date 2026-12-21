@@ -4,6 +4,7 @@ import { getCredential, getAttestors, isExpired } from '../lib/contracts/quorumP
 import type { Credential } from '../lib/contracts/quorumProof';
 import { credTypeLabel, formatAddress, formatTimestamp } from '../lib/credentialUtils';
 import { captureError } from '../lib/sentry';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -191,7 +192,7 @@ export default function CredentialCompare() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

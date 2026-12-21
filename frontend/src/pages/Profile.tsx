@@ -14,6 +14,7 @@ import {
 } from '../stellar';
 import { formatAddress } from '../lib/credentialUtils';
 import type { CredCardData } from '../lib/credentialUtils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 export default function Profile() {
   const { address } = useWallet();
@@ -194,7 +195,7 @@ export default function Profile() {
           Powered by{' '}
           <a href="https://stellar.org" target="_blank" rel="noopener">Stellar Soroban</a>
           {' · '}
-          <a href="https://github.com/Phantomcall/QuorumProof" target="_blank" rel="noopener">QuorumProof</a>
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">QuorumProof</a>
         </div>
       </footer>
     </>

@@ -8,6 +8,7 @@ import {
 } from '../lib/contracts/quorumProof';
 import type { Credential } from '../lib/contracts/quorumProof';
 import { credTypeLabel, formatAddress } from '../lib/credentialUtils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 const CREDENTIAL_TYPES: Record<string, string> = {
   '': 'All Types',
@@ -249,7 +250,7 @@ export default function CredentialMarketplace() {
           </a>{' '}
           &middot;{' '}
           <a
-            href="https://github.com/Phantomcall/QuorumProof"
+            href={QUORUMPROOF_REPO_URL}
             target="_blank"
             rel="noopener"
           >

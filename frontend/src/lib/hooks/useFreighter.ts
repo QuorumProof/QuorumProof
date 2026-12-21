@@ -5,6 +5,7 @@ import {
   setAllowed,
   getAddress,
 } from '@stellar/freighter-api';
+import { clearAllAutosaveDrafts } from '../../hooks/useFormAutosave';
 
 export interface FreighterState {
   address: string | null;
@@ -129,7 +130,10 @@ export function useFreighter(): FreighterState {
   const disconnect = useCallback(() => {
     setWallets(prev => {
       const next = prev.filter((_, i) => i !== activeIndex);
-      if (next.length === 0) clearPersistedState();
+      if (next.length === 0) {
+        clearPersistedState();
+        clearAllAutosaveDrafts();
+      }
       return next;
     });
     setActiveIndex(() => {

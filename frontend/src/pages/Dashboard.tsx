@@ -19,6 +19,7 @@ import {
   isExpired,
 } from '../stellar';
 import { type CredCardData, filterAndSortCards } from '../lib/credentialUtils';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 const DEFAULT_FILTERS: SearchFilters = {
   query: '',
@@ -314,7 +315,7 @@ export default function Dashboard() {
           </a>{' '}
           ·{' '}
           <a
-            href="https://github.com/Phantomcall/QuorumProof"
+            href={QUORUMPROOF_REPO_URL}
             target="_blank"
             rel="noopener"
           >

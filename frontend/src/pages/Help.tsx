@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Navbar } from '../components/Navbar';
+import { QUORUMPROOF_REPO_URL } from '../config/links';
 
 interface FAQItem {
   id: string;
@@ -187,7 +188,7 @@ export default function Help() {
             Stellar Soroban
           </a>{' '}
           ·{' '}
-          <a href="https://github.com/QuorumProof/QuorumProof" target="_blank" rel="noopener">
+          <a href={QUORUMPROOF_REPO_URL} target="_blank" rel="noopener">
             QuorumProof
           </a>
         </div>
