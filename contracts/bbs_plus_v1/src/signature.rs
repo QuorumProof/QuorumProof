@@ -420,6 +420,42 @@ mod tests {
     }
 
     #[test]
+    fn test_verifying_key_from_bytes_rejects_truncated() {
+        let sk = SigningKey::generate(&mut rng());
+        let vk = VerifyingKey::derive(sk.public_key(), b"credential-type-1", 2).unwrap();
+        let bytes = vk.to_bytes();
+
+        // Too short for the fixed header.
+        assert!(VerifyingKey::from_bytes(&bytes[..100]).is_err());
+        // Header present but a generator is cut short.
+        assert!(VerifyingKey::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        assert!(VerifyingKey::from_bytes(&bytes[..bytes.len() - 47]).is_err());
+    }
+
+    #[test]
+    fn test_verifying_key_from_bytes_rejects_trailing_garbage() {
+        let sk = SigningKey::generate(&mut rng());
+        let vk = VerifyingKey::derive(sk.public_key(), b"credential-type-1", 2).unwrap();
+        let mut bytes = vk.to_bytes();
+        bytes.push(0xAB);
+        assert!(VerifyingKey::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_signature_from_bytes_rejects_invalid_encodings() {
+        // All-zero bytes decode to the identity point / zero scalar, which
+        // must surface as an error rather than panicking.
+        let zeros = [0u8; 112];
+        assert!(Signature::from_bytes(&zeros).is_err());
+
+        // Garbage in the A region.
+        let mut garbage = [0xFFu8; 112];
+        garbage[48..80].copy_from_slice(&Fr::one().to_bytes());
+        garbage[80..112].copy_from_slice(&Fr::one().to_bytes());
+        assert!(Signature::from_bytes(&garbage).is_err());
+    }
+
+    #[test]
     fn test_derive_is_deterministic() {
         let sk = SigningKey::generate(&mut rng());
         let vk1 = VerifyingKey::derive(sk.public_key(), b"credential-type-1", 3).unwrap();

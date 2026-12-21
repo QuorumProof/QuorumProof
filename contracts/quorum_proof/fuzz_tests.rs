@@ -39,6 +39,15 @@ mod contract {
     }
 
     #[contracttype]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum CredentialStatus {
+        Valid = 0,
+        Suspended = 1,
+        Revoked = 2,
+    }
+
+    #[contracttype]
     #[derive(Clone)]
     pub struct Credential {
         pub id: u64,
