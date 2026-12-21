@@ -440,6 +440,13 @@ async function runStartupMigrations(): Promise<void> {
   if (applied.length > 0) {
     logger.info('Applied database migrations', 'startup', { count: applied.length, migrations: applied });
   }
+
+  // Issue #2130: hourly/daily metrics aggregates are durable. Load the shared totals
+  // before serving traffic, then write this process's deltas on a fixed interval.
+  const { metricsStore } = await import('./services/metrics.js');
+  const { PgMetricsAggregateStore } = await import('./stores/metricsAggregateStore.js');
+  metricsStore.attachPersistence(new PgMetricsAggregateStore(pool));
+  await metricsStore.restore();
   // Note: do NOT call pool.end() here — the pool lives for the full server
   // lifetime.  closePool() is called on graceful shutdown below.
 }
@@ -472,6 +479,14 @@ async function runStartupMigrations(): Promise<void> {
   async function shutdown(signal: string): Promise<void> {
     logger.info('Shutdown signal received', 'startup', { signal });
     httpServer.close(async () => {
+      try {
+        // Issue #2130: write any unflushed metrics deltas before the pool closes.
+        const { metricsStore } = await import('./services/metrics.js');
+        metricsStore.stopPersistence();
+        await metricsStore.flush();
+      } catch (err) {
+        logger.error('Failed to flush metrics aggregates on shutdown', 'startup', { error: String(err) });
+      }
       try {
         const { closePool } = await import('./db.js');
         await closePool();

@@ -1,4 +1,10 @@
 import { liveDashboard } from './liveDashboard.js';
+import { logger } from './logger.js';
+import type {
+  MetricsAggregateStore,
+  HourlyAggregateRow,
+  DailyAggregateRow,
+} from '../stores/metricsAggregateStore.js';
 
 export interface CredentialEvent {
   type: 'issued' | 'attested' | 'revoked' | 'suspended' | 'verified' | 'disputed';
@@ -59,6 +65,18 @@ export interface AnomalyDetectionResult {
 }
 
 const RETENTION_DAYS = 730; // 2 years
+
+/** Positive integer from the environment, or the fallback. */
+function readDays(envName: string, fallback: number): number {
+  const parsed = parseInt(process.env[envName] ?? '', 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Hourly buckets are kept for this many days (Issue #2130). */
+const HOURLY_RETENTION_DAYS = readDays('METRICS_HOURLY_RETENTION_DAYS', 30);
+/** Daily buckets are kept for this many days (Issue #2130). */
+const DAILY_RETENTION_DAYS = readDays('METRICS_DAILY_RETENTION_DAYS', RETENTION_DAYS);
+const DEFAULT_PERSIST_INTERVAL_MS = 60 * 1000;
 const DAILY_AGGREGATION_INTERVAL = 24 * 60 * 60 * 1000;
 const DATA_RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -173,40 +191,136 @@ function isValidEventType(type: string): boolean {
   return ['issued', 'attested', 'revoked', 'suspended', 'verified', 'disputed'].includes(type);
 }
 
-class MetricsStore {
+/** UTC calendar date `days` ago, as YYYY-MM-DD; buckets dated before it are out of retention. */
+function retentionCutoffDate(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+}
+
+function emptyHourly(date: string, hour: number): HourlyMetrics {
+  return {
+    date,
+    hour,
+    issued_count: 0,
+    attested_count: 0,
+    revoked_count: 0,
+    suspended_count: 0,
+    verified_count: 0,
+    unique_issuers: new Set(),
+    unique_subjects: new Set(),
+    unique_attestors: new Set(),
+  };
+}
+
+/** Adds `bucket`'s counts and unique sets into `target[key]`. Used to merge deltas. */
+function mergeBucket(target: Map<string, HourlyMetrics>, bucket: HourlyMetrics): void {
+  const key = `${bucket.date}:${bucket.hour}`;
+  const into = target.get(key) ?? emptyHourly(bucket.date, bucket.hour);
+  into.issued_count += bucket.issued_count;
+  into.attested_count += bucket.attested_count;
+  into.revoked_count += bucket.revoked_count;
+  into.suspended_count += bucket.suspended_count;
+  into.verified_count += bucket.verified_count;
+  bucket.unique_issuers.forEach((v) => into.unique_issuers.add(v));
+  bucket.unique_subjects.forEach((v) => into.unique_subjects.add(v));
+  bucket.unique_attestors.forEach((v) => into.unique_attestors.add(v));
+  target.set(key, into);
+}
+
+function ratesFor(counts: { issued: number; attested: number; revoked: number; suspended: number; verified: number }) {
+  const total = counts.issued + counts.attested + counts.revoked + counts.suspended + counts.verified;
+  return {
+    issuance_rate: total > 0 ? counts.issued / total : 0,
+    revocation_rate: total > 0 ? counts.revoked / total : 0,
+    attestation_rate: total > 0 ? counts.attested / total : 0,
+  };
+}
+
+function toHourlyRow(bucket: HourlyMetrics): HourlyAggregateRow {
+  return {
+    date: bucket.date,
+    hour: bucket.hour,
+    issued_count: bucket.issued_count,
+    attested_count: bucket.attested_count,
+    revoked_count: bucket.revoked_count,
+    suspended_count: bucket.suspended_count,
+    verified_count: bucket.verified_count,
+    unique_issuers: [...bucket.unique_issuers],
+    unique_subjects: [...bucket.unique_subjects],
+    unique_attestors: [...bucket.unique_attestors],
+  };
+}
+
+function fromHourlyRow(row: HourlyAggregateRow): HourlyMetrics {
+  return {
+    date: row.date,
+    hour: row.hour,
+    issued_count: row.issued_count,
+    attested_count: row.attested_count,
+    revoked_count: row.revoked_count,
+    suspended_count: row.suspended_count,
+    verified_count: row.verified_count,
+    unique_issuers: new Set(row.unique_issuers),
+    unique_subjects: new Set(row.unique_subjects),
+    unique_attestors: new Set(row.unique_attestors),
+  };
+}
+
+function fromDailyRow(row: DailyAggregateRow): DailyMetrics {
+  return {
+    date: row.date,
+    issued_count: row.issued_count,
+    attested_count: row.attested_count,
+    revoked_count: row.revoked_count,
+    suspended_count: row.suspended_count,
+    verified_count: row.verified_count,
+    unique_issuers: row.unique_issuers.length,
+    unique_subjects: row.unique_subjects.length,
+    unique_attestors: row.unique_attestors.length,
+    ...ratesFor({
+      issued: row.issued_count,
+      attested: row.attested_count,
+      revoked: row.revoked_count,
+      suspended: row.suspended_count,
+      verified: row.verified_count,
+    }),
+    anomaly_score: row.anomaly_score,
+  };
+}
+
+export class MetricsStore {
   private hourlyMetrics: Map<string, HourlyMetrics> = new Map();
   private dailyMetrics: Map<string, DailyMetrics> = new Map();
   private eventLog: CredentialEvent[] = [];
+  /** Hourly deltas not yet written to the durable store (Issue #2130). */
+  private pendingHourly: Map<string, HourlyMetrics> = new Map();
+  private persistence?: MetricsAggregateStore;
+  private persistTimer?: ReturnType<typeof setInterval>;
 
   recordEvent(event: CredentialEvent): void {
     this.eventLog.push(event);
     this.aggregateToHourly(event);
+    this.aggregateToDaily(new Date(event.timestamp).toISOString().split('T')[0]);
     if (event.type === 'issued') liveDashboard.recordIssuance();
     else if (event.type === 'attested') liveDashboard.recordAttestation(true);
   }
 
   private aggregateToHourly(event: CredentialEvent): void {
+    // Applied to the live view (reads) and to the pending delta (durable flush).
+    this.applyEventToBuckets(this.hourlyMetrics, event);
+    this.applyEventToBuckets(this.pendingHourly, event);
+  }
+
+  private applyEventToBuckets(buckets: Map<string, HourlyMetrics>, event: CredentialEvent): void {
     const date = new Date(event.timestamp);
     const dateStr = date.toISOString().split('T')[0];
     const hour = date.getUTCHours();
     const key = `${dateStr}:${hour}`;
 
-    if (!this.hourlyMetrics.has(key)) {
-      this.hourlyMetrics.set(key, {
-        date: dateStr,
-        hour,
-        issued_count: 0,
-        attested_count: 0,
-        revoked_count: 0,
-        suspended_count: 0,
-        verified_count: 0,
-        unique_issuers: new Set(),
-        unique_subjects: new Set(),
-        unique_attestors: new Set(),
-      });
+    if (!buckets.has(key)) {
+      buckets.set(key, emptyHourly(dateStr, hour));
     }
 
-    const metrics = this.hourlyMetrics.get(key)!;
+    const metrics = buckets.get(key)!;
 
     switch (event.type) {
       case 'issued':
@@ -341,16 +455,17 @@ class MetricsStore {
 
   cleanup(): void {
     const cutoffTime = Date.now() - DATA_RETENTION_MS;
-    const cutoffDate = new Date(cutoffTime).toISOString().split('T')[0];
+    const dailyCutoffDate = retentionCutoffDate(DAILY_RETENTION_DAYS);
+    const hourlyCutoffDate = retentionCutoffDate(HOURLY_RETENTION_DAYS);
 
     for (const [key] of this.dailyMetrics) {
-      if (key < cutoffDate) {
+      if (key < dailyCutoffDate) {
         this.dailyMetrics.delete(key);
       }
     }
 
     for (const [key] of this.hourlyMetrics) {
-      if (key.split(':')[0] < cutoffDate) {
+      if (key.split(':')[0] < hourlyCutoffDate) {
         this.hourlyMetrics.delete(key);
       }
     }
@@ -426,9 +541,124 @@ class MetricsStore {
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Durable aggregates (Issue #2130)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Starts writing aggregates to `store` every `intervalMs`. Call once the database
+   * pool is ready. Without a store the aggregates stay process-local, as before.
+   */
+  attachPersistence(store: MetricsAggregateStore, intervalMs: number = DEFAULT_PERSIST_INTERVAL_MS): void {
+    this.persistence = store;
+    this.stopPersistence();
+    this.persistTimer = setInterval(() => {
+      this.persistTick().catch((err: unknown) => {
+        logger.error('Metrics aggregate persistence failed', 'metrics', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }, intervalMs);
+    this.persistTimer.unref?.();
+  }
+
+  stopPersistence(): void {
+    if (this.persistTimer) {
+      clearInterval(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+  }
+
+  /**
+   * One persistence cycle: write this process's pending deltas, reload the shared
+   * totals so this replica converges with the others, then apply retention.
+   */
+  async persistTick(): Promise<void> {
+    await this.flush();
+    await this.restore();
+    await this.prune();
+  }
+
+  /**
+   * Writes pending hourly deltas and their daily rollups in one transaction. On
+   * failure the deltas go back into the pending buffer, so nothing is lost or counted twice.
+   */
+  async flush(): Promise<void> {
+    const store = this.persistence;
+    if (!store || this.pendingHourly.size === 0) return;
+
+    const snapshot = [...this.pendingHourly.values()];
+    this.pendingHourly = new Map();
+
+    try {
+      const dates = [...new Set(snapshot.map((b) => b.date))];
+      const daily: DailyAggregateRow[] = dates.map((date) => {
+        const delta = snapshot.filter((b) => b.date === date);
+        const sum = (pick: (b: HourlyMetrics) => number) => delta.reduce((n, b) => n + pick(b), 0);
+        const union = (pick: (b: HourlyMetrics) => Set<string>) => [...new Set(delta.flatMap((b) => [...pick(b)]))];
+        this.aggregateToDaily(date);
+        return {
+          date,
+          issued_count: sum((b) => b.issued_count),
+          attested_count: sum((b) => b.attested_count),
+          revoked_count: sum((b) => b.revoked_count),
+          suspended_count: sum((b) => b.suspended_count),
+          verified_count: sum((b) => b.verified_count),
+          unique_issuers: union((b) => b.unique_issuers),
+          unique_subjects: union((b) => b.unique_subjects),
+          unique_attestors: union((b) => b.unique_attestors),
+          anomaly_score: this.dailyMetrics.get(date)?.anomaly_score ?? 0,
+        };
+      });
+
+      await store.commitDeltas(snapshot.map(toHourlyRow), daily);
+    } catch (err) {
+      for (const bucket of snapshot) {
+        mergeBucket(this.pendingHourly, bucket);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Rebuilds the live view from the shared store, then re-applies local deltas that
+   * have not been flushed yet, so they are counted exactly once.
+   */
+  async restore(): Promise<void> {
+    const store = this.persistence;
+    if (!store) return;
+
+    const [hourly, daily] = await Promise.all([
+      store.loadHourly(retentionCutoffDate(HOURLY_RETENTION_DAYS)),
+      store.loadDaily(retentionCutoffDate(DAILY_RETENTION_DAYS)),
+    ]);
+
+    const buckets = new Map<string, HourlyMetrics>();
+    for (const row of hourly) {
+      buckets.set(`${row.date}:${row.hour}`, fromHourlyRow(row));
+    }
+    for (const bucket of this.pendingHourly.values()) {
+      mergeBucket(buckets, bucket);
+    }
+    this.hourlyMetrics = buckets;
+
+    this.dailyMetrics = new Map(daily.map((row) => [row.date, fromDailyRow(row)]));
+    for (const date of new Set([...buckets.values()].map((b) => b.date))) {
+      this.aggregateToDaily(date);
+    }
+  }
+
+  /** Deletes stored buckets outside their retention windows. */
+  async prune(): Promise<void> {
+    const store = this.persistence;
+    if (!store) return;
+    await store.prune(retentionCutoffDate(HOURLY_RETENTION_DAYS), retentionCutoffDate(DAILY_RETENTION_DAYS));
+  }
+
   reset(): void {
     this.hourlyMetrics.clear();
     this.dailyMetrics.clear();
+    this.pendingHourly.clear();
     this.eventLog = [];
   }
 }

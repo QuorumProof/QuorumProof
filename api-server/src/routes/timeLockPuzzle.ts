@@ -16,7 +16,7 @@ const puzzleService = new TimeLockPuzzleService();
  * POST /api/time-lock-puzzle/generate
  * Generates a new time-lock puzzle for verification
  */
-router.post('/generate', validate(schemas.timeLockPuzzleGenerate), (req: Request, res: Response) => {
+router.post('/generate', validate(schemas.timeLockPuzzleGenerate), async (req: Request, res: Response) => {
   try {
     const { difficulty } = req.body as Record<string, unknown>;
 
@@ -25,7 +25,7 @@ router.post('/generate', validate(schemas.timeLockPuzzleGenerate), (req: Request
       puzzleDifficulty = difficulty as PuzzleDifficulty;
     }
 
-    const puzzle = puzzleService.generatePuzzle(puzzleDifficulty);
+    const puzzle = await puzzleService.generatePuzzle(puzzleDifficulty);
     const estimatedTime = puzzleService.estimateComputationTime(puzzleDifficulty);
 
     res.status(201).json({
@@ -45,11 +45,11 @@ router.post('/generate', validate(schemas.timeLockPuzzleGenerate), (req: Request
  * POST /api/time-lock-puzzle/:puzzle_id/solve
  * Solves a time-lock puzzle
  */
-router.post('/:puzzle_id/solve', validate(schemas.timeLockPuzzleParams), (req: Request, res: Response) => {
+router.post('/:puzzle_id/solve', validate(schemas.timeLockPuzzleParams), async (req: Request, res: Response) => {
   try {
     const { puzzle_id } = req.params;
 
-    const solution = puzzleService.solvePuzzle(puzzle_id);
+    const solution = await puzzleService.solvePuzzle(puzzle_id);
 
     res.json({
       ok: true,
@@ -71,7 +71,7 @@ router.post(
     ...schemas.timeLockPuzzleParams,
     ...schemas.timeLockPuzzleVerify,
   }),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
   try {
     const { puzzle_id } = req.params;
     const { solution } = req.body as Record<string, unknown>;
@@ -81,7 +81,7 @@ router.post(
       return;
     }
 
-    const isValid = puzzleService.verifySolution(puzzle_id, solution);
+    const isValid = await puzzleService.verifySolution(puzzle_id, solution);
 
     res.json({
       ok: true,
@@ -100,11 +100,11 @@ router.post(
  * GET /api/time-lock-puzzle/:puzzle_id
  * Gets puzzle information
  */
-router.get('/:puzzle_id', (req: Request, res: Response) => {
+router.get('/:puzzle_id', async (req: Request, res: Response) => {
   try {
     const { puzzle_id } = req.params;
 
-    const puzzle = puzzleService.getPuzzle(puzzle_id);
+    const puzzle = await puzzleService.getPuzzle(puzzle_id);
 
     if (!puzzle) {
       res.status(404).json(problemJson(404, 'not-found', `Puzzle ${puzzle_id} not found`));
@@ -122,11 +122,11 @@ router.get('/:puzzle_id', (req: Request, res: Response) => {
  * GET /api/time-lock-puzzle/:puzzle_id/solution
  * Gets puzzle solution information
  */
-router.get('/:puzzle_id/solution', (req: Request, res: Response) => {
+router.get('/:puzzle_id/solution', async (req: Request, res: Response) => {
   try {
     const { puzzle_id } = req.params;
 
-    const solution = puzzleService.getSolution(puzzle_id);
+    const solution = await puzzleService.getSolution(puzzle_id);
 
     if (!solution) {
       res.status(404).json(problemJson(404, 'not-found', `Solution for puzzle ${puzzle_id} not found`));
@@ -173,9 +173,9 @@ router.get('/estimate/:difficulty', (req: Request, res: Response) => {
  * GET /api/time-lock-puzzle/stats
  * Gets puzzle statistics
  */
-router.get('/stats', (req: Request, res: Response) => {
+router.get('/stats', async (req: Request, res: Response) => {
   try {
-    const stats = puzzleService.getPuzzleStats();
+    const stats = await puzzleService.getPuzzleStats();
 
     res.json({
       ok: true,
