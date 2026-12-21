@@ -90,7 +90,6 @@ Only close the issue once the local run passes with the regression seed in
 place.
 
 ## Running locally
-=======
 
 ```bash
 # One-off 30-second run (same as CI)
@@ -108,7 +107,6 @@ Crash inputs are written to `fuzz/artifacts/<target>/` automatically by
 libFuzzer.  Commit any non-trivial reproducer to `fuzz/corpus/<target>/` so
 it is exercised on all future runs.
 
-<<<<<<< HEAD
 ## Triage log
 
 ### #2086, #2087, #2088 — `fuzz_bbs_plus_operations`
@@ -131,7 +129,6 @@ When triaging a crash, minimize the reproducer and commit it to
 `fuzz/corpus/<target>/` (e.g. `fuzz/corpus/fuzz_bbs_plus_operations/`) so
 that every future nightly run exercises the input and guards against
 regressions.
-=======
 ## Triaging nightly crashes
 
 Nightly findings are filed automatically (see above) with a link to the
@@ -191,7 +188,6 @@ produced nightly crashes are `fuzz_zk_verifier`,
 
 6. **Verify.** Re-run the target locally (and let the PR `fuzz` job run) to
    confirm the crash no longer reproduces and the new corpus entry passes.
->>>>>>> origin/main
 
 ## Adding a new target
 
