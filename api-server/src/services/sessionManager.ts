@@ -25,6 +25,9 @@ import { DurableLog } from './durableLog.js';
 // ---------------------------------------------------------------------------
 const ACCESS_TTL_SECONDS = parseInt(process.env.SESSION_ACCESS_TTL_SECONDS ?? '3600', 10);   // 1 hour
 const REFRESH_TTL_SECONDS = parseInt(process.env.SESSION_REFRESH_TTL_SECONDS ?? '604800', 10); // 7 days
+// Dashboard WebSocket tokens are only needed for the subscribe_dashboard
+// handshake, so they live just long enough for the client to send it.
+const DASHBOARD_WS_TOKEN_TTL_SECONDS = 60;
 
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
@@ -63,7 +66,7 @@ export interface JwtPayload {
   jti: string;         // session ID (unique per token)
   iat: number;         // issued at (unix seconds)
   exp: number;         // expires at (unix seconds)
-  type: 'access' | 'refresh';
+  type: 'access' | 'refresh' | 'dashboard_ws';
   mfaVerified: boolean;
   role?: string;
 }
@@ -247,6 +250,44 @@ export class SessionManager {
 
     const session = this.sessions.get(payload.jti);
     if (!session || !session.active) return null; // session revoked
+
+    return payload;
+  }
+
+  /**
+   * Issue a short-lived token that authorises a dashboard WebSocket
+   * subscription. The caller must already hold a valid, MFA-verified admin
+   * access token. Returns null if its session is no longer active.
+   */
+  issueDashboardWsToken(access: JwtPayload): { token: string; expiresIn: number } | null {
+    const session = this.sessions.get(access.jti);
+    if (!session || !session.active) return null;
+
+    const now = Math.floor(Date.now() / 1000);
+    const token = signJwt({
+      sub: access.sub,
+      jti: access.jti,
+      iat: now,
+      exp: now + DASHBOARD_WS_TOKEN_TTL_SECONDS,
+      type: 'dashboard_ws',
+      mfaVerified: access.mfaVerified,
+      role: access.role,
+    });
+    return { token, expiresIn: DASHBOARD_WS_TOKEN_TTL_SECONDS };
+  }
+
+  /**
+   * Validate a dashboard WebSocket token. Access tokens are rejected, so a
+   * login token cannot be replayed directly on the socket, and the token is
+   * dropped as soon as its session is revoked.
+   */
+  validateDashboardWsToken(token: string): JwtPayload | null {
+    const payload = verifyJwt(token);
+    if (!payload || payload.type !== 'dashboard_ws') return null;
+    if (payload.role !== 'admin' || !payload.mfaVerified) return null;
+
+    const session = this.sessions.get(payload.jti);
+    if (!session || !session.active) return null;
 
     return payload;
   }

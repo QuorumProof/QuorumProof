@@ -1,6 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
 import { getWebSocketUrl, LiveDashboard, calcBackoff } from '../components/LiveDashboard'
+import { DashboardAuthError } from '../lib/dashboardSession'
+
+// The dashboard exchanges the admin session for a short-lived WS token (#2123).
+const session = vi.hoisted(() => ({ read: vi.fn(), request: vi.fn() }))
+vi.mock('../lib/dashboardSession', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/dashboardSession')>()
+  return {
+    ...actual,
+    readDashboardAccessToken: session.read,
+    requestDashboardWsToken: session.request,
+  }
+})
 
 // ---------------------------------------------------------------------------
 // WebSocket mock
@@ -31,9 +43,9 @@ const MockWebSocket = vi.fn(function (this: MockWsInstance) {
   this.onmessage = null
   this.readyState = 0 // CONNECTING
   this.send = vi.fn()
-  this.close = vi.fn().mockImplementation(() => {
+  this.close = vi.fn().mockImplementation((code?: number) => {
     this.readyState = 3
-    this.onclose?.({ code: 1000 })
+    this.onclose?.({ code: code ?? 1000 })
   })
 
   this.simulateOpen = () => {
@@ -61,6 +73,8 @@ const MockWebSocket = vi.fn(function (this: MockWsInstance) {
 
 beforeEach(() => {
   lastWs = null
+  session.read.mockReturnValue('admin-access-token')
+  session.request.mockResolvedValue('ws-token-1')
   vi.useFakeTimers()
   vi.stubGlobal('WebSocket', MockWebSocket)
 })
@@ -133,12 +147,40 @@ describe('LiveDashboard connection states', () => {
     })
   })
 
-  it('sends subscribe_dashboard message on open', () => {
+  it('sends subscribe_dashboard with a short-lived token on open', async () => {
     render(<LiveDashboard />)
-    act(() => ws().simulateOpen())
-    expect(ws().send).toHaveBeenCalled()
+    await act(async () => ws().simulateOpen())
+    expect(session.request).toHaveBeenCalledWith('admin-access-token')
+    expect(ws().send).toHaveBeenCalledTimes(1)
     const payload = JSON.parse(ws().send.mock.calls[0][0])
-    expect(payload.type).toBe('subscribe_dashboard')
+    expect(payload).toEqual({ type: 'subscribe_dashboard', token: 'ws-token-1' })
+  })
+
+  it('closes with 4401 and shows an auth error when no admin session exists', async () => {
+    session.read.mockReturnValue(null)
+    render(<LiveDashboard />)
+    await act(async () => ws().simulateOpen())
+    expect(ws().send).not.toHaveBeenCalled()
+    expect(ws().close).toHaveBeenCalledWith(4401, 'not signed in')
+    expect(screen.getByRole('alert')).toHaveTextContent(/authorization failed/i)
+  })
+
+  it('treats a rejected token request as an auth error and does not reconnect', async () => {
+    session.request.mockRejectedValue(new DashboardAuthError('rejected'))
+    render(<LiveDashboard />)
+    await act(async () => ws().simulateOpen())
+    expect(ws().send).not.toHaveBeenCalled()
+    expect(screen.getByText(/not authorized/i)).toBeInTheDocument()
+    expect(screen.queryByText(/attempt 1/i)).not.toBeInTheDocument()
+  })
+
+  it('closes normally on a transient token failure so the back-off reconnect applies', async () => {
+    session.request.mockRejectedValue(new Error('network down'))
+    render(<LiveDashboard />)
+    await act(async () => ws().simulateOpen())
+    expect(ws().send).not.toHaveBeenCalled()
+    expect(ws().close).toHaveBeenCalledWith()
+    expect(screen.getByText(/disconnected/i)).toBeInTheDocument()
   })
 
   it('transitions to disconnected and shows retry info on close', () => {

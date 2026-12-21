@@ -35,6 +35,7 @@
 import { Server as HttpServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { IncomingMessage } from 'http';
+import { getDefaultSessionManager } from '../services/sessionManager.js';
 import {
   addSubscriber,
   removeSubscriber,
@@ -72,7 +73,13 @@ export interface MonitoredWebSocket extends WebSocket {
 interface WsClientMessage {
   type?: string;
   filters?: SubscriptionFilter[];
+  /** Dashboard subscription token issued by POST /api/dashboard/ws-token. */
+  token?: unknown;
 }
+
+// Application-defined close code for rejected dashboard subscriptions. The
+// dashboard client treats it as "not authorized" and does not reconnect.
+const WS_CLOSE_UNAUTHORIZED = 4401;
 
 const PING_INTERVAL_MS = 30_000;
 const DASHBOARD_BROADCAST_INTERVAL_MS = parseInt(process.env.WS_DASHBOARD_BROADCAST_INTERVAL_MS ?? '5000', 10);
@@ -212,6 +219,15 @@ export function createWsServer(server: HttpServer, path = '/ws'): WebSocketServe
           }
 
           case 'subscribe_dashboard': {
+            const dashboardToken = typeof msg.token === 'string' ? msg.token : '';
+            const authorized = dashboardToken.length > 0
+              && getDefaultSessionManager().validateDashboardWsToken(dashboardToken) !== null;
+            if (!authorized) {
+              recordError();
+              sendQueued(ws, createMessage('error', { message: 'Unauthorized dashboard subscription' }));
+              ws.close(WS_CLOSE_UNAUTHORIZED, 'unauthorized');
+              break;
+            }
             addDashboardSubscriber(ws);
             const initialStats = liveDashboard.getStats() as unknown as Record<string, unknown>;
             sendQueued(ws, createMessage('dashboard_subscribed', { ts: new Date().toISOString() }));
