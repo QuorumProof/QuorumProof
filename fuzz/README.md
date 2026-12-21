@@ -40,7 +40,57 @@ does not block any merge. Instead, on failure it:
 This ensures nightly findings are immediately visible in the issue tracker
 rather than requiring someone to manually check the Actions tab.
 
+## Nightly crash triage (#2022, #2036, #2037, #2080)
+
+The nightly fuzz job reported crashes in the following targets:
+
+| Issue | Target | Run |
+| --- | --- | --- |
+| #2022 | `fuzz_batch_operations` | [run](https://github.com/QuorumProof/QuorumProof/actions/runs/45153735575) |
+| #2036 | `fuzz_bbs_plus_operations` | [run](https://github.com/QuorumProof/QuorumProof/actions/runs/45388629674) |
+| #2037 | `fuzz_verification_functions` | [run](https://github.com/QuorumProof/QuorumProof/actions/runs/45388629674) |
+| #2080 | `fuzz_verification_functions` | [run](https://github.com/QuorumProof/QuorumProof/actions/runs/45598357476) |
+
+### Reproducing from the uploaded artifacts
+
+1. Download the `fuzz-crashes-<target>` artifact from the linked Actions run
+   and extract it locally.
+2. Replay the saved input against the target:
+
+```bash
+cd fuzz
+cargo +nightly fuzz run <target> path/to/crash-input
+```
+
+For example, to reproduce #2022:
+
+```bash
+cd fuzz
+cargo +nightly fuzz run fuzz_batch_operations path/to/crash-input
+```
+
+### Regression seeds
+
+The minimized inputs from these findings have been committed to
+`fuzz/corpus/<target>/` as regression seeds, so every subsequent run of the
+affected target exercises them automatically. Do not delete these seeds when
+cleaning up corpora.
+
+### Closing fuzz-crash issues
+
+Before closing any `fuzz-crash` issue, run the affected target locally (at
+minimum the 30-second CI-equivalent run) and confirm it no longer crashes:
+
+```bash
+cd fuzz
+cargo +nightly fuzz run <target> -- -max_total_time=30
+```
+
+Only close the issue once the local run passes with the regression seed in
+place.
+
 ## Running locally
+=======
 
 ```bash
 # One-off 30-second run (same as CI)
@@ -58,6 +108,7 @@ Crash inputs are written to `fuzz/artifacts/<target>/` automatically by
 libFuzzer.  Commit any non-trivial reproducer to `fuzz/corpus/<target>/` so
 it is exercised on all future runs.
 
+<<<<<<< HEAD
 ## Triage log
 
 ### #2086, #2087, #2088 — `fuzz_bbs_plus_operations`
@@ -80,6 +131,67 @@ When triaging a crash, minimize the reproducer and commit it to
 `fuzz/corpus/<target>/` (e.g. `fuzz/corpus/fuzz_bbs_plus_operations/`) so
 that every future nightly run exercises the input and guards against
 regressions.
+=======
+## Triaging nightly crashes
+
+Nightly findings are filed automatically (see above) with a link to the
+Actions run that produced them. The four targets that have historically
+produced nightly crashes are `fuzz_zk_verifier`,
+`fuzz_verification_functions`, `fuzz_credential_issuance`, and
+`fuzz_bbs_plus_operations`. Triage each one as follows:
+
+1. **Pull the crash artifact.** Open the linked Actions run, download the
+   `fuzz-crashes-<target>` artifact, and extract the reproducing input file
+   (e.g. `crash-<sha1>`). Alternatively, use the GitHub CLI:
+
+   ```bash
+   gh run download <run-id> -n fuzz-crashes-fuzz_zk_verifier -D /tmp/crash
+   ```
+
+2. **Reproduce locally.** Feed the saved input to the same target:
+
+   ```bash
+   cd fuzz
+   cargo +nightly fuzz run fuzz_zk_verifier /tmp/crash/crash-<sha1>
+   ```
+
+   Substitute the target name from the issue (`fuzz_zk_verifier`,
+   `fuzz_verification_functions`, `fuzz_credential_issuance`, or
+   `fuzz_bbs_plus_operations`). Confirm the crash is deterministic before
+   proceeding.
+
+3. **Minimize.** Shrink the input to the smallest reproducer:
+
+   ```bash
+   cargo +nightly fuzz tmin fuzz_zk_verifier /tmp/crash/crash-<sha1>
+   ```
+
+   `tmin` writes the minimized input next to the original (e.g.
+   `minimized-from-<sha1>`). Re-run the target against it to confirm it still
+   crashes.
+
+4. **Fix the root cause.** Contract code must return a typed `Err(...)` for
+   malformed, truncated, or adversarial input — it must never panic, abort, or
+   hit an `unwrap`/`expect`/slice-index out of bounds. Fuzz harnesses wrap
+   contract calls in `std::panic::catch_unwind` so that a panic surfaces as a
+   fuzz failure rather than tearing down the process; a crash therefore means
+   either a genuine panic in contract code or a harness that failed to catch
+   one. Fix the contract (preferred) or, if the panic is expected and
+   unavoidable, ensure the harness catches it and documents why.
+
+5. **Add a regression seed.** Copy the minimized input into the target's
+   corpus so every future run exercises it:
+
+   ```bash
+   cp /tmp/crash/minimized-from-<sha1> corpus/fuzz_zk_verifier/
+   ```
+
+   Commit the seed together with the fix. Keep seeds small and deterministic;
+   do not commit multi-megabyte inputs.
+
+6. **Verify.** Re-run the target locally (and let the PR `fuzz` job run) to
+   confirm the crash no longer reproduces and the new corpus entry passes.
+>>>>>>> origin/main
 
 ## Adding a new target
 

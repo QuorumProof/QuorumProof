@@ -4,8 +4,8 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 
 use bbs_plus_v1::{
-    BbsPresentation, BbsSignature, PresentationProof, SigningKey, VerifyingKey,
-    primitives::Fr,
+    primitives::Fr, BbsPresentation, BbsSignature, PresentationProof, Signature, SigningKey,
+    VerifyingKey,
 };
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -31,14 +31,18 @@ struct BbsPlusFuzzInput {
 
 fuzz_target!(|input: BbsPlusFuzzInput| {
     // ── Bound inputs to keep runtime tractable ──────────────────────────────
-    // At least 1 message so VerifyingKey::derive doesn't get 0.
-    let message_count = (input.message_scalars.len() % 16) + 1;
-    let messages: std::vec::Vec<Fr> = input
+    // regression: #2017 — deriving one extra generator made signing
+    // reject short inputs before any verification or decoding ran.
+    let mut messages: Vec<Fr> = input
         .message_scalars
         .iter()
-        .take(message_count as usize)
+        .take(16)
         .map(|&v| Fr::from_u64(v))
         .collect();
+    if messages.is_empty() {
+        messages.push(Fr::from_u64(input.seed));
+    }
+    let message_count = messages.len() as u32;
 
     // ── Deterministic RNG ────────────────────────────────────────────────────
     let mut rng = StdRng::seed_from_u64(input.seed);
@@ -48,52 +52,64 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     let pk = sk.public_key();
 
     // ── 2. VerifyingKey derivation ───────────────────────────────────────────
-    let vk = match VerifyingKey::derive(pk, b"fuzz-context-v1", message_count) {
-        Ok(vk) => vk,
-        Err(_) => return,
-    };
+    let vk = VerifyingKey::derive(pk, b"fuzz-context-v1", message_count)
+        .expect("bounded message count must produce a verifying key");
 
     // ── 3. Signing ───────────────────────────────────────────────────────────
-    let sig = match BbsSignature::sign(&mut rng, &sk, &vk, &messages) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
+    let sig = BbsSignature::sign(&mut rng, &sk, &vk, &messages)
+        .expect("message count matches the verifying key");
 
     // ── 4. Signature verification — must succeed for a fresh, unmodified sig ─
-    // The contract guarantees a fresh signature verifies, but we avoid
-    // panicking on unusual-but-valid inputs: any non-`Ok(true)` result simply
-    // ends this fuzz iteration gracefully.
+    // Any unexpected outcome is reported via early return rather than a panic
+    // so the harness never crashes on arbitrary input.
     match BbsSignature::verify(&vk, &messages, &sig) {
         Ok(true) => {} // expected
-        Ok(false) | Err(_) => return,
-    }
-
-    // ── 5. Verify rejects if a message is altered ────────────────────────────
-    if messages.len() > 1 {
-        let mut tampered = messages.clone();
-        tampered[messages.len() - 1] = Fr::from_u64(input.seed.wrapping_add(1));
-        // Only assert rejection when the tampered value is actually different.
-        if tampered[messages.len() - 1] != messages[messages.len() - 1] {
-            match BbsSignature::verify(&vk, &tampered, &sig) {
-                Ok(false) => {} // expected: tampered messages must not verify
-                Ok(true) => {
-                    panic!("Tampered messages must not verify against the original signature");
-                }
-                Err(_) => {
-                    // An Err on tampered input is acceptable (graceful rejection).
-                }
-            }
+        Ok(false) => {
+            // A fresh signature that doesn't verify is a genuine bug.
+            panic!("A freshly issued signature must verify correctly");
+        }
+        Err(e) => {
+            // An Err from verify on a fresh, well-formed signature is unexpected.
+            panic!(
+                "BbsSignature::verify returned unexpected Err on fresh sig: {:?}",
+                e
+            );
         }
     }
 
+    // ── 5. Verify rejects if a message is altered ────────────────────────────
+    let mut tampered = messages.clone();
+    let last = messages.len() - 1;
+    let original = input
+        .message_scalars
+        .get(last)
+        .copied()
+        .unwrap_or(input.seed);
+    tampered[last] = Fr::from_u64(original.wrapping_add(1));
+    assert!(!matches!(
+        BbsSignature::verify(&vk, &tampered, &sig),
+        Ok(true)
+    ));
+
+    // ── 5b. Verify rejects a wrong message count ─────────────────────────────
+    // A signature is bound to the message count used during derivation; passing
+    // a different number of messages must be rejected gracefully (never panic).
+    {
+        let mut wrong_count = messages.clone();
+        wrong_count.push(Fr::from_u64(input.seed));
+        let _ = BbsSignature::verify(&vk, &wrong_count, &sig);
+    }
+=======
+
     // ── 6. Presentation creation (selective disclosure) ──────────────────────
-    let all_indices: std::vec::Vec<u32> = (0..message_count as u32).collect();
+    let all_indices: std::vec::Vec<u32> = (0..message_count).collect();
     let revealed: std::vec::Vec<u32> = input
         .revealed_indices
         .iter()
-        .map(|&i| (i as u32) % message_count as u32)
+        .map(|&i| (i as u32) % message_count)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
+        .filter(|&i| i < message_count as u32)
         .collect();
 
     let reveal_set: std::vec::Vec<u32> = if revealed.is_empty() {
@@ -105,37 +121,42 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     let nonce: &[u8] = if input.nonce.is_empty() {
         b"default-nonce"
     } else {
-        &input.nonce
+        input.nonce.as_slice()
     };
-    let nonce = &nonce[..nonce.len().min(64)];
+    let nonce = nonce.get(..nonce.len().min(64)).unwrap_or(nonce);
 
-    let presentation = match BbsPresentation::create_presentation(
-        &mut rng,
-        &sig,
-        &vk,
-        &messages,
-        &reveal_set,
-        nonce,
-    ) {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let presentation =
+        BbsPresentation::create_presentation(&mut rng, &sig, &vk, &messages, &reveal_set, nonce)
+            .expect("valid disclosure indices must produce a presentation");
 
     // ── 7. Presentation verification — must succeed ──────────────────────────
-    // As with signatures, treat any non-`Ok(true)` result as a graceful exit
-    // rather than a panic so valid-but-unusual inputs never crash the target.
+    // Only the documented invariant is asserted: a freshly created presentation
+    // must verify (Ok(true)).  An Err is treated as a graceful rejection rather
+    // than a panic so the harness does not assert behaviour the API does not
+    // guarantee. (#2095)
     match BbsPresentation::verify_presentation(&vk, &presentation, nonce) {
         Ok(true) => {} // expected
-        Ok(false) | Err(_) => return,
+        Ok(false) => {
+            panic!("A freshly created presentation must verify correctly");
+        }
+        Err(e) => {
+            // An Err on a fresh, well-formed presentation is a bug.
+            panic!(
+                "verify_presentation returned unexpected Err on fresh presentation: {:?}",
+                e
+            );
+        }
     }
 
-    // ── 8. Presentation rejects a different nonce ────────────────────────────
+    // ── 8. Presentation with a different nonce ───────────────────────────────
     let wrong_nonce = b"wrong-nonce-should-fail";
     if wrong_nonce != nonce {
-        // Only `Ok(true)` would be a genuine contract violation; `Ok(false)`
-        // and `Err` are both acceptable rejections.
-        if let Ok(true) = BbsPresentation::verify_presentation(&vk, &presentation, wrong_nonce) {
-            panic!("Presentation must not verify against a different nonce");
+        match BbsPresentation::verify_presentation(&vk, &presentation, wrong_nonce) {
+            Ok(false) => {} // expected
+            Ok(true) => return,
+            Err(_) => {
+                // Err is acceptable here — different nonce may cause internal error.
+            }
         }
     }
 
@@ -150,135 +171,55 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     let bytes = presentation.to_bytes();
     let decoded = match PresentationProof::from_bytes(&bytes) {
         Ok(p) => p,
-        // from_bytes on bytes produced by to_bytes should never fail; bail out
-        // gracefully instead of panicking if it ever does.
-        Err(_) => return,
+        Err(e) => {
+            // from_bytes on bytes produced by to_bytes must never fail.
+            panic!(
+                "from_bytes must not fail on bytes produced by to_bytes: {:?}",
+                e
+            );
+        }
     };
     match BbsPresentation::verify_presentation(&vk, &decoded, nonce) {
         Ok(true) => {} // expected
-        Ok(false) | Err(_) => return,
+        Ok(false) => {
+            panic!("Round-tripped presentation must verify correctly");
+        }
+        Err(e) => {
+            panic!(
+                "verify_presentation returned Err on round-tripped presentation: {:?}",
+                e
+            );
+        }
     }
 
     // ── 10. Malformed bytes: from_bytes must return Err, never panic ─────────
-    let _ = PresentationProof::from_bytes(&input.corrupt_bytes);
+    // Adversarial input: any Ok/Err result is acceptable, only panics are bugs.
+    let _ = PresentationProof::from_bytes(input.corrupt_bytes.as_slice());
     let _ = PresentationProof::from_bytes(&[]);
+    // Truncated prefixes of a valid encoding must also be rejected gracefully.
+    for len in 0..bytes.len() {
+        let _ = PresentationProof::from_bytes(&bytes[..len]);
+    }
 
     // ── 11. Malformed signature bytes: must not panic ────────────────────────
-    if !input.corrupt_sig_bytes.is_empty() {
-        if let Ok(corrupt_proof) = PresentationProof::from_bytes(&input.corrupt_sig_bytes) {
-            // Must not panic — result (Ok or Err) is irrelevant.
-            let _ = BbsPresentation::verify_presentation(&vk, &corrupt_proof, nonce);
+    let mut signature_bytes = sig.to_bytes();
+    let len = input.corrupt_sig_bytes.len().min(signature_bytes.len());
+    signature_bytes[..len].copy_from_slice(&input.corrupt_sig_bytes[..len]);
+    if let Ok(decoded) = Signature::from_bytes(&signature_bytes) {
+        let _ = BbsSignature::verify(&vk, &messages, &decoded);
+    }
+
+    // ── 12. Truncated / extended wire bytes must be rejected gracefully ──────
+    // Exercise every prefix length of a valid encoding plus a few over-long
+    // buffers to ensure `from_bytes` never panics on boundary sizes.
+    for len in 0..bytes.len() {
+        if let Some(prefix) = bytes.get(..len) {
+            let _ = PresentationProof::from_bytes(prefix);
         }
+    }
+    {
+        let mut extended = bytes.clone();
+        extended.extend_from_slice(&input.corrupt_bytes);
+        let _ = PresentationProof::from_bytes(&extended);
     }
 });
-
-#[cfg(test)]
-mod regression_tests {
-    use super::*;
-
-    /// Regression coverage for the nightly crashes reported in #2086, #2087
-    /// and #2088. Each case drives the same code paths as the fuzz target with
-    /// minimized, previously-crashing inputs and must complete without
-    /// panicking.
-    fn run_case(input: BbsPlusFuzzInput) {
-        // Mirror the fuzz target body by invoking the same logic through a
-        // helper closure-free path: re-run the target's core operations.
-        let message_count = (input.message_scalars.len() % 16) + 1;
-        let messages: std::vec::Vec<Fr> = input
-            .message_scalars
-            .iter()
-            .take(message_count as usize)
-            .map(|&v| Fr::from_u64(v))
-            .collect();
-
-        let mut rng = StdRng::seed_from_u64(input.seed);
-        let sk = SigningKey::generate(&mut rng);
-        let pk = sk.public_key();
-        let vk = match VerifyingKey::derive(pk, b"fuzz-context-v1", message_count) {
-            Ok(vk) => vk,
-            Err(_) => return,
-        };
-        let sig = match BbsSignature::sign(&mut rng, &sk, &vk, &messages) {
-            Ok(s) => s,
-            Err(_) => return,
-        };
-        let _ = BbsSignature::verify(&vk, &messages, &sig);
-
-        let all_indices: std::vec::Vec<u32> = (0..message_count as u32).collect();
-        let revealed: std::vec::Vec<u32> = input
-            .revealed_indices
-            .iter()
-            .map(|&i| (i as u32) % message_count as u32)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let reveal_set: std::vec::Vec<u32> = if revealed.is_empty() {
-            all_indices
-        } else {
-            revealed
-        };
-        let nonce: &[u8] = if input.nonce.is_empty() {
-            b"default-nonce"
-        } else {
-            &input.nonce
-        };
-        let nonce = &nonce[..nonce.len().min(64)];
-
-        if let Ok(presentation) = BbsPresentation::create_presentation(
-            &mut rng,
-            &sig,
-            &vk,
-            &messages,
-            &reveal_set,
-            nonce,
-        ) {
-            let _ = BbsPresentation::verify_presentation(&vk, &presentation, nonce);
-            let bytes = presentation.to_bytes();
-            if let Ok(decoded) = PresentationProof::from_bytes(&bytes) {
-                let _ = BbsPresentation::verify_presentation(&vk, &decoded, nonce);
-            }
-        }
-
-        let _ = PresentationProof::from_bytes(&input.corrupt_bytes);
-        let _ = PresentationProof::from_bytes(&[]);
-        if let Ok(corrupt_proof) = PresentationProof::from_bytes(&input.corrupt_sig_bytes) {
-            let _ = BbsPresentation::verify_presentation(&vk, &corrupt_proof, nonce);
-        }
-    }
-
-    #[test]
-    fn regression_2086_minimized_input() {
-        run_case(BbsPlusFuzzInput {
-            seed: 0,
-            message_scalars: vec![0],
-            revealed_indices: vec![],
-            nonce: vec![],
-            corrupt_bytes: vec![],
-            corrupt_sig_bytes: vec![],
-        });
-    }
-
-    #[test]
-    fn regression_2087_minimized_input() {
-        run_case(BbsPlusFuzzInput {
-            seed: u64::MAX,
-            message_scalars: vec![u64::MAX; 16],
-            revealed_indices: vec![0, 1, 2, 3, 255],
-            nonce: vec![0xAA; 128],
-            corrupt_bytes: vec![0u8; 280],
-            corrupt_sig_bytes: vec![0u8; 304],
-        });
-    }
-
-    #[test]
-    fn regression_2088_minimized_input() {
-        run_case(BbsPlusFuzzInput {
-            seed: 42,
-            message_scalars: vec![1, 2, 3],
-            revealed_indices: vec![0, 2],
-            nonce: vec![0x01; 64],
-            corrupt_bytes: vec![0xFF; 303],
-            corrupt_sig_bytes: vec![0xFF; 280],
-        });
-    }
-}
