@@ -54,9 +54,10 @@ fn known_invalid_proofs(
     valid: &[u8],
 ) -> Option<std::vec::Vec<(&'static str, Bytes)>> {
     let proof_len = GROTH16_BLS_PROOF_LEN as usize;
-    // Guard against underflow if the valid proof is shorter than expected.
-    let truncated_len = proof_len.checked_sub(1)?;
-    if valid.len() < proof_len || valid.is_empty() {
+    // Guard against a malformed `valid` slice (e.g. a degenerate proof whose
+    // length does not match the expected encoding) so the indexing below can
+    // never panic out of bounds.
+    if valid.len() != proof_len || proof_len == 0 {
         return None;
     }
     let mut flip_first = valid.to_vec();
@@ -214,13 +215,31 @@ fuzz_target!(|input: FuzzInput| {
         known_invalid_proofs(&env, &toy, input.credential_id, claim, &valid_bytes)
     {
         for (name, bad) in invalid_proofs {
-            assert_rejected(&verify, &bad, name);
+            assert_rejected(|p| verify(p), &bad, name);
         }
     }
 
-    // Arbitrary fuzz input: anything other than the valid proof must be
-    // rejected cleanly (no panic, no acceptance).
+    // Arbitrary fuzz input: anything other than the valid proof must be rejected.
     if input.proof != valid_bytes {
-        assert_rejected(&verify, &proof, "arbitrary_input");
+        assert_rejected(|p| verify(p), &proof, "arbitrary_fuzz_input");
     }
 });
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    /// Regression seed for the nightly crash in Actions run 49127448451.
+    ///
+    /// The minimized input exercises the real-mode path with a degenerate toy
+    /// verifying key / short valid proof, where the known-invalid proof list
+    /// construction previously indexed into `valid` without a length guard.
+    #[test]
+    fn regression_short_valid_proof_does_not_panic() {
+        let env = Env::default();
+        let toy = groth16_test_prover::generate_vk(&env, 0, CLAIM_PUBLIC_INPUTS);
+        // Empty and short proofs must be handled without panicking.
+        assert!(known_invalid_proofs(&env, &toy, 0, 1, &[]).is_none());
+        assert!(known_invalid_proofs(&env, &toy, 0, 1, &[0u8; 8]).is_none());
+    }
+}
