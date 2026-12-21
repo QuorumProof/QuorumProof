@@ -173,6 +173,12 @@ impl VerifyingKey {
             message_generators.push(G1::from_bytes(&g_bytes)?);
             offset = end;
         }
+        if offset != bytes.len() {
+            return Err(BbsError::DeserializationError);
+        }
+        if message_generators.len() as u64 > crate::MAX_MESSAGES_PER_CREDENTIAL as u64 {
+            return Err(BbsError::InvalidMessageCount);
+        }
 
         Ok(VerifyingKey {
             w,

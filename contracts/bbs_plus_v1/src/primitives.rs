@@ -129,6 +129,16 @@ impl G1 {
     /// and would let a holder of the discrete logs forge cross-generator
     /// relations. BBS+ soundness depends on this.
     pub fn hash_to_curve(msg: &[u8], dst: &[u8]) -> G1 {
+        // RFC 9380 bounds the DST to at most 255 bytes; an empty DST is also
+        // invalid. Clamp/fallback so fuzzed inputs can never trip an internal
+        // assertion in the hash-to-curve implementation.
+        const MAX_DST_LEN: usize = 255;
+        const FALLBACK_DST: &[u8] = b"QUORUMPROOF-BBS-FALLBACK_XMD:SHA-256_SSWU_RO_";
+        let dst = if dst.is_empty() || dst.len() > MAX_DST_LEN {
+            FALLBACK_DST
+        } else {
+            dst
+        };
         let p = <G1Projective as HashToCurve<ExpandMsgXmd<sha2_hash_to_curve::Sha256>>>::hash_to_curve(
             msg, dst,
         );
@@ -269,6 +279,16 @@ pub fn linear_combination_g1(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResult<G1> {
     let p_proj = G1Projective::from(p.0) * a.0;
     let q_proj = G1Projective::from(q.0) * b.0;
     Ok(G1((p_proj + q_proj).into()))
+}
+
+/// Checked linear combination: compute a * P + b * Q, returning an error if
+/// either scalar is zero (which would collapse the combination to a point
+/// with no guaranteed relation to the inputs).
+pub fn linear_combination_g1_checked(p: &G1, a: &Fr, q: &G1, b: &Fr) -> BbsResult<G1> {
+    if a.is_zero() || b.is_zero() {
+        return Err(BbsError::InvalidScalar);
+    }
+    linear_combination_g1(p, a, q, b)
 }
 
 /// Multi-scalar multiplication: sum_i(scalars[i] * generators[i]).

@@ -221,3 +221,22 @@ fuzz_target!(|input: FuzzInput| {
         assert_rejected(|p| verify(p), &proof, "arbitrary_fuzz_input");
     }
 });
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    /// Regression seed for the nightly crash in Actions run 49127448451.
+    ///
+    /// The minimized input exercises the real-mode path with a degenerate toy
+    /// verifying key / short valid proof, where the known-invalid proof list
+    /// construction previously indexed into `valid` without a length guard.
+    #[test]
+    fn regression_short_valid_proof_does_not_panic() {
+        let env = Env::default();
+        let toy = groth16_test_prover::generate_vk(&env, 0, CLAIM_PUBLIC_INPUTS);
+        // Empty and short proofs must be handled without panicking.
+        assert!(known_invalid_proofs(&env, &toy, 0, 1, &[]).is_none());
+        assert!(known_invalid_proofs(&env, &toy, 0, 1, &[0u8; 8]).is_none());
+    }
+}
