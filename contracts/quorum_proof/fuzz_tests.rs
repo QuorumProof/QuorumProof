@@ -75,7 +75,7 @@ mod contract {
                 .unwrap_or(Ok(0))
                 .unwrap_or(0);
 
-            let id = count + 1;
+            let id = count.checked_add(1).ok_or(ContractError::InvalidInput)?;
 
             // Create credential
             let credential = Credential {
@@ -156,6 +156,7 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(cred.status, contract::CredentialStatus::Valid);
             assert_eq!(cred.version, 1);
             assert_eq!(cred.expires_at, expires_at);
+            assert_eq!(cred.version, 1);
         }
     }
 });

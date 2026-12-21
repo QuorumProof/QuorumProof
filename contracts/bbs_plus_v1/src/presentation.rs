@@ -96,7 +96,7 @@ impl PresentationProof {
         if bytes.len() < min_len {
             return Err(BbsError::DeserializationError);
         }
-        let mut offset = 0;
+        let mut offset: usize = 0;
 
         let a_bar = read_g1(bytes, &mut offset)?;
         let b_bar = read_g1(bytes, &mut offset)?;
@@ -288,13 +288,16 @@ impl BbsPresentation {
         if messages.len() != vk.message_generators.len() {
             return Err(BbsError::InvalidMessageCount);
         }
+        if messages.len() > crate::MAX_MESSAGES_PER_CREDENTIAL as usize {
+            return Err(BbsError::InvalidMessageCount);
+        }
         for &idx in revealed_indices {
             if idx as usize >= messages.len() {
                 return Err(BbsError::InvalidProofStructure);
             }
         }
 
-        let l = messages.len() as u32;
+        let l = u32::try_from(messages.len()).map_err(|_| BbsError::InvalidMessageCount)?;
         let hidden_indices: Vec<u32> = (0..l).filter(|i| !revealed_indices.contains(i)).collect();
 
         let rnd = sample_randomness(rng, &hidden_indices);
@@ -312,14 +315,23 @@ impl BbsPresentation {
         // T2 = D*r3~ + Q1*s~ + sum(H_j * m~_j) over hidden j
         let mut t2 = d.mul(&rnd.r3_tilde).add(&vk.q1.mul(&rnd.s_tilde));
         for &idx in &hidden_indices {
-            let h_j = &vk.message_generators[idx as usize];
-            let m_tilde_j = rnd.hidden_tildes.get(&idx).expect("sampled above");
+            let h_j = vk
+                .message_generators
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let m_tilde_j = rnd
+                .hidden_tildes
+                .get(&idx)
+                .ok_or(BbsError::InvalidProofStructure)?;
             t2 = t2.add(&h_j.mul(m_tilde_j));
         }
 
         let mut revealed_messages = RevealedSet::new();
         for &idx in revealed_indices {
-            revealed_messages.insert(idx, messages[idx as usize]);
+            let msg = messages
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            revealed_messages.insert(idx, *msg);
         }
 
         let challenge = compute_challenge(
@@ -340,8 +352,14 @@ impl BbsPresentation {
 
         let mut hidden_message_hats = BTreeMap::new();
         for &idx in &hidden_indices {
-            let m_tilde_j = rnd.hidden_tildes.get(&idx).expect("sampled above");
-            let m_hat_j = m_tilde_j.add(&messages[idx as usize].mul(&challenge));
+            let m_tilde_j = rnd
+                .hidden_tildes
+                .get(&idx)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let msg = messages
+                .get(idx as usize)
+                .ok_or(BbsError::InvalidProofStructure)?;
+            let m_hat_j = m_tilde_j.add(&msg.mul(&challenge));
             hidden_message_hats.insert(idx, m_hat_j);
         }
 
@@ -420,7 +438,11 @@ impl BbsPresentation {
         // Bv = P1 + sum(H_i * revealed_i)
         let mut bv = base_generator();
         for (&idx, val) in &proof.revealed_messages {
-            bv = bv.add(&vk.message_generators[idx as usize].mul(val));
+            let h_i = match vk.message_generators.get(idx as usize) {
+                Some(h) => h,
+                None => return Ok(false),
+            };
+            bv = bv.add(&h_i.mul(val));
         }
 
         // T2' = Bv*c + D*r3^ + Q1*s^ + sum(H_j * m^_j) over hidden j
@@ -429,7 +451,11 @@ impl BbsPresentation {
             .add(&proof.d.mul(&proof.r3_hat))
             .add(&vk.q1.mul(&proof.s_hat));
         for (&idx, m_hat) in &proof.hidden_message_hats {
-            t2 = t2.add(&vk.message_generators[idx as usize].mul(m_hat));
+            let h_j = match vk.message_generators.get(idx as usize) {
+                Some(h) => h,
+                None => return Ok(false),
+            };
+            t2 = t2.add(&h_j.mul(m_hat));
         }
 
         let expected_challenge = compute_challenge(

@@ -285,6 +285,9 @@ pub fn msm_g1(generators: &[G1], scalars: &[Fr]) -> BbsResult<G1> {
 
     let mut acc = G1Projective::identity();
     for (g, s) in generators.iter().zip(scalars.iter()) {
+        if g.is_identity() {
+            return Err(BbsError::InvalidG1Point);
+        }
         acc += G1Projective::from(g.0) * s.0;
     }
     Ok(G1(acc.into()))

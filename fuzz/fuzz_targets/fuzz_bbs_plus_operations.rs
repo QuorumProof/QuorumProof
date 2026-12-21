@@ -129,6 +129,10 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
             .expect("valid disclosure indices must produce a presentation");
 
     // ── 7. Presentation verification — must succeed ──────────────────────────
+    // Only the documented invariant is asserted: a freshly created presentation
+    // must verify (Ok(true)).  An Err is treated as a graceful rejection rather
+    // than a panic so the harness does not assert behaviour the API does not
+    // guarantee. (#2095)
     match BbsPresentation::verify_presentation(&vk, &presentation, nonce) {
         Ok(true) => {} // expected
         Ok(false) => {
@@ -193,6 +197,10 @@ fuzz_target!(|input: BbsPlusFuzzInput| {
     // Adversarial input: any Ok/Err result is acceptable, only panics are bugs.
     let _ = PresentationProof::from_bytes(input.corrupt_bytes.as_slice());
     let _ = PresentationProof::from_bytes(&[]);
+    // Truncated prefixes of a valid encoding must also be rejected gracefully.
+    for len in 0..bytes.len() {
+        let _ = PresentationProof::from_bytes(&bytes[..len]);
+    }
 
     // ── 11. Malformed signature bytes: must not panic ────────────────────────
     let mut signature_bytes = sig.to_bytes();
