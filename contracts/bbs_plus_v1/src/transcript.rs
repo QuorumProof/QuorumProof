@@ -29,10 +29,14 @@ impl Transcript {
 
     /// Append labeled data to transcript
     pub fn append(&mut self, label: &[u8], data: &[u8]) {
-        // Length-encoding prevents collision attacks
-        self.hash_state.update(&(label.len() as u32).to_le_bytes());
+        // Length-encoding prevents collision attacks. Use saturating
+        // conversion so oversized inputs can never silently wrap/truncate
+        // the length prefix into a colliding value.
+        let label_len = u32::try_from(label.len()).unwrap_or(u32::MAX);
+        let data_len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        self.hash_state.update(&label_len.to_le_bytes());
         self.hash_state.update(label);
-        self.hash_state.update(&(data.len() as u32).to_le_bytes());
+        self.hash_state.update(&data_len.to_le_bytes());
         self.hash_state.update(data);
     }
 
@@ -72,13 +76,20 @@ impl Transcript {
 
     /// Squeeze multiple bytes (for arbitrary challenge generation)
     pub fn squeeze_bytes(&mut self, length: usize) -> Vec<u8> {
+        if length == 0 {
+            return Vec::new();
+        }
+
         let mut output = Vec::with_capacity(length);
         let mut hasher = Sha256::new();
         hasher.update(self.hash_state.finalize_reset());
 
         while output.len() < length {
             let hash = hasher.clone().finalize();
-            let to_add = (length - output.len()).min(32);
+            let remaining = length - output.len();
+            let to_add = remaining.min(hash.len());
+            // `to_add` is always >= 1 here since remaining > 0 and hash.len() > 0,
+            // so the loop is guaranteed to make progress and terminate.
             output.extend_from_slice(&hash[..to_add]);
             hasher.update(&hash);
         }
@@ -147,5 +158,47 @@ mod tests {
         t.append(b"data", b"test");
         let bytes = t.squeeze_bytes(64);
         assert_eq!(bytes.len(), 64);
+    }
+
+    #[test]
+    fn test_squeeze_bytes_zero_length() {
+        let mut t = Transcript::new(b"test");
+        t.append(b"data", b"test");
+        let bytes = t.squeeze_bytes(0);
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn test_squeeze_bytes_various_lengths() {
+        for len in [0usize, 1, 31, 32, 33, 63, 64, 65, 128] {
+            let mut t = Transcript::new(b"test");
+            t.append(b"data", b"test");
+            let bytes = t.squeeze_bytes(len);
+            assert_eq!(bytes.len(), len);
+        }
+    }
+
+    #[test]
+    fn test_squeeze_challenge_never_panics() {
+        // Regression for #2093: squeeze_challenge must never panic,
+        // regardless of transcript contents or repeated squeezing.
+        let mut t = Transcript::new(b"fuzz-regression");
+        t.append(b"", b"");
+        for i in 0..64u32 {
+            t.append(b"label", &i.to_le_bytes());
+            let _ = t.squeeze_challenge().unwrap();
+        }
+    }
+
+    #[test]
+    fn test_append_empty_and_large_labels() {
+        let mut t = Transcript::new(b"test");
+        t.append(b"", b"");
+        t.append(&[0u8; 1024], &[1u8; 1024]);
+        let c = t.squeeze_challenge().unwrap();
+        let mut t2 = Transcript::new(b"test");
+        t2.append(b"", b"");
+        t2.append(&[0u8; 1024], &[1u8; 1024]);
+        assert_eq!(c, t2.squeeze_challenge().unwrap());
     }
 }
