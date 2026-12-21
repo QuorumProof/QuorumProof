@@ -22,8 +22,9 @@ mod contract {
     #[repr(u32)]
     pub enum CredentialStatus {
         Valid = 0,
-        Suspended = 1,
-        Revoked = 2,
+        Revoked = 1,
+        Suspended = 2,
+        Expired = 3,
     }
 
     #[contracttype]
@@ -105,7 +106,7 @@ mod contract {
             env.storage()
                 .persistent()
                 .get(&DataKey::Credential(credential_id))
-                .ok_or(ContractError::CredentialNotFound)?
+                .ok_or(ContractError::CredentialNotFound)
         }
     }
 }
@@ -153,6 +154,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(!cred.revoked);
             assert!(!cred.suspended);
             assert_eq!(cred.status, contract::CredentialStatus::Valid);
+            assert_eq!(cred.version, 1);
             assert_eq!(cred.expires_at, expires_at);
             assert_eq!(cred.version, 1);
         }

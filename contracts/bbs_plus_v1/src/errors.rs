@@ -27,6 +27,8 @@ pub enum BbsError {
     InvalidEncoding,
     OutOfBounds,
     UnexpectedEndOfInput,
+    InvalidGeneratorCount,
+    InconsistentIndexSets,
 }
 
 impl fmt::Display for BbsError {
@@ -56,6 +58,8 @@ impl fmt::Display for BbsError {
             BbsError::InvalidEncoding => write!(f, "Invalid encoding"),
             BbsError::OutOfBounds => write!(f, "Index out of bounds"),
             BbsError::UnexpectedEndOfInput => write!(f, "Unexpected end of input"),
+            BbsError::InvalidGeneratorCount => write!(f, "Invalid generator count"),
+            BbsError::InconsistentIndexSets => write!(f, "Inconsistent revealed/hidden index sets"),
         }
     }
 }

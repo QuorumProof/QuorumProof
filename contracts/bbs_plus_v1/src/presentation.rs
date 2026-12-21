@@ -90,7 +90,10 @@ impl PresentationProof {
         // After that come two length-prefixed maps, each needing at least 4 bytes
         // for their u32 count field → minimum total is 304 + 4 + 4 = 312.
         const FIXED_LEN: usize = 48 * 3 + 32 * 5;
-        if bytes.len() < FIXED_LEN + 8 {
+        let min_len = FIXED_LEN
+            .checked_add(8)
+            .ok_or(BbsError::DeserializationError)?;
+        if bytes.len() < min_len {
             return Err(BbsError::DeserializationError);
         }
         let mut offset: usize = 0;
@@ -392,38 +395,34 @@ impl BbsPresentation {
         proof: &PresentationProof,
         presentation_context: &[u8],
     ) -> BbsResult<bool> {
-        let l = match u32::try_from(vk.message_generators.len()) {
-            Ok(v) => v,
-            Err(_) => return Ok(false),
-        };
+        let l = vk.message_generators.len();
+        let l_u32 = u32::try_from(l).map_err(|_| BbsError::InvalidProofStructure)?;
         for &idx in proof.revealed_messages.keys() {
-            if idx >= l {
+            if (idx as usize) >= l {
                 // Out-of-range index: the proof is invalid, not a programming error.
-                return Ok(false);
+                return Err(BbsError::InvalidProofStructure);
             }
         }
         for &idx in proof.hidden_message_hats.keys() {
-            if idx >= l {
-                return Ok(false);
+            if (idx as usize) >= l {
+                return Err(BbsError::InvalidProofStructure);
             }
         }
         // Every message index must appear in exactly one of the two sets.
-        let total = match proof
+        let total = proof
             .revealed_messages
             .len()
             .checked_add(proof.hidden_message_hats.len())
-        {
-            Some(v) => v,
-            None => return Ok(false),
-        };
-        if total as u32 != l {
-            return Ok(false);
+            .ok_or(BbsError::InvalidProofStructure)?;
+        if total != l {
+            return Err(BbsError::InvalidProofStructure);
         }
         for idx in proof.revealed_messages.keys() {
             if proof.hidden_message_hats.contains_key(idx) {
-                return Ok(false);
+                return Err(BbsError::InvalidProofStructure);
             }
         }
+        let _ = l_u32;
 
         if proof.a_bar.is_identity() {
             return Ok(false);
@@ -669,5 +668,82 @@ mod tests {
         let result =
             BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[5], b"nonce");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_from_bytes_truncated_inputs_rejected() {
+        let (sk, vk) = setup(2);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1), Fr::from_u64(2)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+        let proof =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce")
+                .unwrap();
+        let bytes = proof.to_bytes();
+
+        for len in 0..bytes.len() {
+            assert!(
+                PresentationProof::from_bytes(&bytes[..len]).is_err(),
+                "truncated input of length {len} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_bytes_oversized_count_rejected() {
+        let (sk, vk) = setup(1);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+        let proof =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[], b"nonce")
+                .unwrap();
+        let mut bytes = proof.to_bytes();
+
+        // Overwrite the hidden_message_hats count (right after the fixed region)
+        // with u32::MAX.
+        const FIXED_LEN: usize = 48 * 3 + 32 * 5;
+        bytes[FIXED_LEN..FIXED_LEN + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(PresentationProof::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn test_verify_out_of_range_index_rejected() {
+        let (sk, vk) = setup(2);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1), Fr::from_u64(2)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+        let mut proof =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce")
+                .unwrap();
+        proof.revealed_messages.insert(99, Fr::from_u64(7));
+        assert!(BbsPresentation::verify_presentation(&vk, &proof, b"nonce").is_err());
+
+        let mut proof2 =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce")
+                .unwrap();
+        proof2.hidden_message_hats.insert(99, Fr::from_u64(7));
+        assert!(BbsPresentation::verify_presentation(&vk, &proof2, b"nonce").is_err());
+    }
+
+    #[test]
+    fn test_verify_inconsistent_index_sets_rejected() {
+        let (sk, vk) = setup(2);
+        let mut r = rng();
+        let messages = vec![Fr::from_u64(1), Fr::from_u64(2)];
+        let sig = BbsSignature::sign(&mut r, &sk, &vk, &messages).unwrap();
+        let mut proof =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce")
+                .unwrap();
+        // Overlap: index 0 appears in both sets.
+        proof.hidden_message_hats.insert(0, Fr::from_u64(3));
+        assert!(BbsPresentation::verify_presentation(&vk, &proof, b"nonce").is_err());
+
+        // Missing index: drop the hidden entry for index 1.
+        let mut proof2 =
+            BbsPresentation::create_presentation(&mut r, &sig, &vk, &messages, &[0], b"nonce")
+                .unwrap();
+        proof2.hidden_message_hats.remove(&1);
+        assert!(BbsPresentation::verify_presentation(&vk, &proof2, b"nonce").is_err());
     }
 }
