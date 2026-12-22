@@ -9,7 +9,11 @@
 # A linter whose tool is missing is reported and skipped rather than failing,
 # so the script is usable on a fresh machine. CI runs the JS linters directly
 # (see .github/workflows/ci.yml); see docs/linting.md for the full standard.
-set -uo pipefail
+#
+# `set -e` makes any unexpected error abort with a non-zero status. Each linter
+# call is written as `cmd || failed=1`, which `set -e` does not trigger on, so
+# all requested linters still run and the script exits 1 if any of them failed.
+set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
