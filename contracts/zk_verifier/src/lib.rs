@@ -6571,3 +6571,67 @@ mod tests_issue_2170 {
         assert_eq!(page.get(1).unwrap(), second);
     }
 }
+
+/// Issue #2268: regression tests for Groth16 `verify_claim` rejection of
+/// truncated and malformed proofs (matching `fuzz_zk_verifier`'s corpus).
+#[cfg(test)]
+mod tests_issue_2268 {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::{Address, Bytes, Env};
+
+    #[test]
+    fn verify_claim_rejects_truncated_and_malformed_proofs_cleanly() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, ZkVerifierContract);
+        let client = ZkVerifierContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        let toy = groth16_test_prover::generate_vk(&env, 42, 2);
+        client.set_groth16_verifying_key(&admin, &toy.vk_hash, &toy.vk);
+
+        let qp_id = Address::generate(&env);
+        let credential_id = 7u64;
+        let claim_type = ClaimType::HasDegree;
+        let valid = groth16_test_prover::generate_proof(&env, &toy, 42, &[credential_id, 1]);
+        assert!(client.verify_claim(&admin, &qp_id, &credential_id, &claim_type, &valid.proof));
+
+        let proof_len = GROTH16_BLS_PROOF_LEN as usize;
+        assert_eq!(valid.proof.len() as usize, proof_len);
+        let mut valid_buf = [0u8; GROTH16_BLS_PROOF_LEN as usize];
+        valid.proof.copy_into_slice(&mut valid_buf);
+
+        let truncated = Bytes::from_slice(&env, &valid_buf[..proof_len - 1]);
+        assert!(!client.verify_claim(&admin, &qp_id, &credential_id, &claim_type, &truncated));
+
+        let empty = Bytes::new(&env);
+        assert!(!client.verify_claim(&admin, &qp_id, &credential_id, &claim_type, &empty));
+
+        let mut oversized_buf = [0u8; GROTH16_BLS_PROOF_LEN as usize + 1];
+        oversized_buf[..proof_len].copy_from_slice(&valid_buf);
+        let oversized = Bytes::from_slice(&env, &oversized_buf);
+        assert!(!client.verify_claim(&admin, &qp_id, &credential_id, &claim_type, &oversized));
+
+        let mut flip_first = valid_buf;
+        flip_first[0] ^= 0x01;
+        assert!(!client.verify_claim(
+            &admin,
+            &qp_id,
+            &credential_id,
+            &claim_type,
+            &Bytes::from_slice(&env, &flip_first),
+        ));
+
+        let mut flip_last = valid_buf;
+        flip_last[proof_len - 1] ^= 0x01;
+        assert!(!client.verify_claim(
+            &admin,
+            &qp_id,
+            &credential_id,
+            &claim_type,
+            &Bytes::from_slice(&env, &flip_last),
+        ));
+    }
+}

@@ -60,6 +60,7 @@ fn known_invalid_proofs(
     if valid.len() != proof_len || proof_len == 0 {
         return None;
     }
+    let truncated_len = valid.len().checked_sub(1)?;
     let mut flip_first = valid.to_vec();
     if let Some(first) = flip_first.first_mut() {
         *first ^= 0x01;
@@ -251,5 +252,46 @@ mod regression_tests {
         // Empty and short proofs must be handled without panicking.
         assert!(known_invalid_proofs(&env, &toy, 0, 1, &[]).is_none());
         assert!(known_invalid_proofs(&env, &toy, 0, 1, &[0u8; 8]).is_none());
+    }
+
+    /// Regression test for #2268: `known_invalid_proofs` must construct a
+    /// `truncated` entry of length `GROTH16_BLS_PROOF_LEN - 1` when given a
+    /// valid-length proof, and all generated invalid proofs must be rejected
+    /// cleanly by `verify_claim`.
+    #[test]
+    fn regression_known_invalid_proofs_includes_truncated_and_rejects_cleanly() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, ZkVerifierContract);
+        let client = ZkVerifierContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        let toy = groth16_test_prover::generate_vk(&env, 42, CLAIM_PUBLIC_INPUTS);
+        client.set_groth16_verifying_key(&admin, &toy.vk_hash, &toy.vk);
+
+        let qp_id = Address::generate(&env);
+        let credential_id = 7u64;
+        let claim_type = ClaimType::HasDegree;
+        let claim = claim_discriminant(&claim_type);
+        let valid = groth16_test_prover::generate_proof(&env, &toy, 42, &[credential_id, claim]);
+        assert!(client.verify_claim(&admin, &qp_id, &credential_id, &claim_type, &valid.proof));
+
+        let valid_bytes = valid.proof.to_alloc_vec();
+        let invalid = known_invalid_proofs(&env, &toy, credential_id, claim, &valid_bytes)
+            .expect("valid-length proof must produce known-invalid corpus");
+        let truncated = invalid
+            .iter()
+            .find(|(name, _)| *name == "truncated")
+            .expect("known_invalid_proofs must include `truncated` entry");
+        assert_eq!(truncated.1.len(), GROTH16_BLS_PROOF_LEN - 1);
+
+        for (name, bad) in invalid {
+            assert_rejected(
+                |p| Some(client.verify_claim(&admin, &qp_id, &credential_id, &claim_type, p)),
+                &bad,
+                name,
+            );
+        }
     }
 }
